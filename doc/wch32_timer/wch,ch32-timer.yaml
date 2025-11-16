@@ -1,0 +1,41 @@
+description: WCH CH32 series general-purpose timer (counter only)
+
+compatible: "wch,ch32-timer"
+
+include: counter.yaml
+
+properties:
+  reg:
+    required: true
+    description: Base address and size of the timer register block
+
+  interrupts:
+    required: true
+    description: Timer update/global interrupt
+
+  clocks:
+    required: true
+    description: Timer peripheral clock
+
+  prescaler:
+    type: int
+    description: Optional prescaler value programmed at init
+
+required:
+  - reg
+  - interrupts
+  - clocks
+
+interrupt-cells:
+  - irq
+  - priority
+
+examples:
+  - |
+    timer2: timer@40000000 {
+        compatible = "wch,ch32-timer";
+        reg = <0x40000000 0x400>;
+        clocks = <&rcc APB1_TIM2>;
+        interrupts = <20 1>;
+        prescaler = <0>;
+    };

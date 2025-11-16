@@ -1,0 +1,45 @@
+{
+	"folders": [
+		{
+			"path": "."
+		},
+		{
+			"path": "../zephyr/dts/riscv/wch"
+		},
+		{
+			"path": "../zephyr/include/zephyr/dt-bindings"
+		},
+		{
+			"path": "../zephyr/drivers/sensor"
+		},
+		{
+			"path": "../zephyr/drivers"
+		},
+		{
+			"path": "../zephyr/dts/bindings"
+		},
+		{
+			"path": "../../../../Embeded-Project/PY-LAB/ntc-simulator/software/CH32V20xEVT/EVT"
+		},
+		{
+			"path": "../zephyr/subsys/mgmt/mcumgr"
+		},
+		{
+			"path": "../zephyr/soc/wch/ch32v"
+		}
+	],
+	"settings": {
+		"files.associations": {
+			"clock_control.h": "c",
+			"array": "c",
+			"string": "c",
+			"string_view": "c",
+			"ch32fun.h": "c",
+			"funconfig.h": "c",
+			"pinctrl.h": "c",
+			"hal_ch32fun.h": "c",
+			"irq.h": "c",
+			"counter.h": "c"
+		}
+	}
+}

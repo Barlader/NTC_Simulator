@@ -1,0 +1,134 @@
+#include <zephyr/dt-bindings/pinctrl/ch32v20x_30x-pinctrl.h>
+
+/ {
+	chosen {
+		zephyr,console = &usart1;
+		zephyr,shell-uart = &usart1;
+		zephyr,uart-mcumgr = &usart1;
+	};
+
+    aliases {
+        xusart = &usart1;
+        xled0 = &key0;
+        my-i2c-bus = &my_i2c_gpio_bus;
+        // my-i2c-bus = &i2c2;
+        counter0 = &tim2;
+        encoder0 = &encoder1;
+    };
+
+    buttons {
+        compatible = "gpio-keys";
+        status = "okay";
+        polling-mode;        
+        debounce-interval-ms = <100>;
+        key0: key_0 {
+            gpios = <&gpiob 3 GPIO_ACTIVE_LOW>;
+            zephyr,code = <INPUT_KEY_0>;
+        };
+        key1: key_1 {
+            gpios = <&gpiob 4 GPIO_ACTIVE_LOW>;
+            zephyr,code = <INPUT_KEY_1>;
+        };
+        key2: key_2 {
+            gpios = <&gpiob 5 GPIO_ACTIVE_LOW >;
+            zephyr,code = <INPUT_KEY_2>;
+        };
+        key3: key_3 {
+            gpios = <&gpiob 6 GPIO_ACTIVE_LOW>;
+            zephyr,code = <INPUT_KEY_3>;
+        };
+        key4: key_4 {
+            gpios = <&gpiob 7 GPIO_ACTIVE_LOW>;
+            zephyr,code = <INPUT_KEY_4>;
+        };
+    };
+
+    my_i2c_gpio_bus: i2c1@40005400 {
+        compatible = "gpio-i2c";
+        status = "okay";
+        #address-cells = <1>;
+        #size-cells = <0>;
+		reg = <0x40005400 0x20>;        
+        sda-gpios = <&gpiob 11 GPIO_OPEN_DRAIN>;
+        scl-gpios = <&gpiob 10 GPIO_OPEN_DRAIN>;
+        clock-frequency = <I2C_BITRATE_STANDARD>;
+
+    };    
+};
+
+// &i2c2 {
+//     status = "okay";
+//     clock-frequency = <I2C_BITRATE_STANDARD>;
+//     pinctrl-0 = <&i2c2_default>;
+//     pinctrl-names = "default";
+// };
+
+&tim2 {
+    status = "okay";
+
+    /* Encoder */
+    encoder1: encoder {
+        compatible = "wch,wch32-qdec";
+        status = "okay";
+        wch,encoder-mode = <3>;
+        wch,counts-per-revolution = <1000>;
+        wch,input-filter-level = <0>;
+        wch,input-polarity-inverted;
+        pinctrl-0 = <&encoder1_default>;
+        pinctrl-names = "default";
+    };
+};
+
+&rcc {
+    status = "okay";
+};
+
+&usart1 {
+	status = "okay";
+	current-speed = <115200>;
+	pinctrl-0 = <&usart1_default>;
+	pinctrl-names = "default";
+};
+
+
+&pinctrl {
+	usart1_default: usart1_default {
+		group1 {
+			pinmux = <USART1_TX_PA9_0>;
+			output-high;
+			drive-push-pull;
+			slew-rate = "max-speed-10mhz";
+		};
+
+		group2 {
+			pinmux = <USART1_RX_PA10_0>;
+			bias-pull-up;
+		};
+	};
+
+    encoder1_default: encoder1_default {
+        group1 {
+            pinmux = <USART2_CTS_PA0_0>;
+            bias-pull-up;
+        };
+        group2 {
+            pinmux = <USART2_RTS_PA1_0>;
+            bias-pull-up;
+        };
+    };
+
+    // i2c2_default: i2c2_default {
+    //     group1 {
+    //         pinmux = <USART3_TX_PB10_0>;
+    //         drive-open-drain;
+    //         bias-pull-up;  
+    //         output-high;
+    //     };
+    //     group2 {
+    //         pinmux = <USART3_RX_PB11_0>;
+    //         drive-open-drain;
+    //         bias-pull-up;
+    //         output-high;
+    //     };
+    // };
+};

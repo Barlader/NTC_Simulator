@@ -1,0 +1,37 @@
+# Build artifacts
+build/
+build-*/
+zephyr/
+modules/
+
+# CMake
+CMakeFiles/
+CMakeCache.txt
+cmake_install.cmake
+compile_commands.json
+
+# Binaries and objects
+*.o
+*.a
+*.elf
+*.bin
+*.hex
+*.map
+*.d
+
+# Logs
+*.log
+
+# Python cache
+__pycache__/
+*.pyc
+
+# Editors/IDE
+.vscode/
+.idea/
+.settings/
+*.swp
+
+# OS files
+.DS_Store
+build

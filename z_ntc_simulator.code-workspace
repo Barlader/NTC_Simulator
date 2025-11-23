@@ -26,6 +26,9 @@
 		},
 		{
 			"path": "../zephyr/soc/wch/ch32v"
+		},
+		{
+			"path": "../zephyr/boards/weact/bluepillplus_ch32v203"
 		}
 	],
 	"settings": {

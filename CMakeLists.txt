@@ -8,6 +8,9 @@ target_sources(app PRIVATE
     src/encoder.c
     src/tmr_cnt.c
     src/mcp4728.c
+    src/gd25qxx.c
+    src/storage_test.c
+    src/mcp4728_test.c
     component/MultiButton/multi_button.c
 )
 target_include_directories(app PRIVATE

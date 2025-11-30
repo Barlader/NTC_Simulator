@@ -3,8 +3,7 @@
 / {
 	chosen {
 		zephyr,console = &usart1;
-		zephyr,shell-uart = &usart1;
-		zephyr,uart-mcumgr = &usart1;
+		/* Console TX used for printk, RX used for protocol */
 	};
 
     aliases {

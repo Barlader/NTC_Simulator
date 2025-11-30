@@ -11,6 +11,9 @@ target_sources(app PRIVATE
     src/gd25qxx.c
     src/storage_test.c
     src/mcp4728_test.c
+    src/st7735s.c
+    src/parameter.c
+    src/uart_protocol.c
     component/MultiButton/multi_button.c
 )
 target_include_directories(app PRIVATE

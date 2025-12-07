@@ -1,33 +1,27 @@
 /*
  * NTC Storage Module
  * 
- * This module handles storage of system configuration, channel configurations,
- * and NTC tables in flash memory.
+ * This module handles unified file storage in flash memory.
+ * All files use a common header structure with CRC32 validation.
  */
 
 #include "ntc_storage.h"
-#include <zephyr/drivers/flash.h>
-#include <zephyr/storage/flash_map.h>
+#include "gd25qxx.h"
 #include <zephyr/sys/util.h>
 #include <zephyr/sys/printk.h>
 #include <zephyr/kernel.h>
 #include <string.h>
 
-/* Flash device - will be configured via devicetree or manual initialization */
-static const struct device *flash_dev;
+/* Flash device instance */
+static struct gd25qxx_device g_flash_dev;
 
-/* Calculate addresses for each region */
-#define CHANNEL_ADDR(ch) \
-	(NTC_STORAGE_CHANNEL_BASE + (ch) * NTC_STORAGE_CHANNEL_SIZE)
-
-#define NTC_TABLE_ADDR(idx) \
-	(NTC_STORAGE_NTC_TABLE_BASE + (idx) * NTC_STORAGE_NTC_TABLE_SIZE)
+/* Static buffer for header operations (256 bytes for page alignment) */
+static uint8_t g_header_buffer[STORAGE_PAGE_SIZE];
 
 /**
  * @brief Calculate CRC32 checksum
  * 
- * Simple CRC32 implementation for data validation.
- * This is a placeholder - replace with proper CRC32 if available.
+ * CRC32 implementation for data validation.
  */
 static uint32_t calculate_crc32(const uint8_t *data, size_t len)
 {
@@ -49,680 +43,394 @@ static uint32_t calculate_crc32(const uint8_t *data, size_t len)
 }
 
 /**
- * @brief Read data from flash
+ * @brief Convert file_id to physical flash address
  */
-static int flash_read_data(off_t offset, void *data, size_t len)
+static uint32_t file_id_to_address(uint8_t file_id)
 {
-	if (flash_dev == NULL) {
-		return NTC_STORAGE_ERR_IO;
+	if (file_id <= 0x09) {
+		/* NTC table files: 0x00-0x09 */
+		return STORAGE_NTC_TABLE_BASE + (file_id * STORAGE_SECTOR_SIZE);
+	} else if (file_id == STORAGE_FILE_ID_PARAMETER_SETTING) {
+		/* Parameter settings file */
+		return STORAGE_PARAMETER_SETTING_BASE;
+	} else if (file_id == STORAGE_FILE_ID_FIRMWARE) {
+		/* Firmware file */
+		return STORAGE_FIRMWARE_BASE;
 	}
-
-	int ret = flash_read(flash_dev, offset, data, len);
-	if (ret != 0) {
-		return NTC_STORAGE_ERR_IO;
-	}
-
-	return NTC_STORAGE_OK;
+	return 0xFFFFFFFF;
 }
 
 /**
- * @brief Write data to flash (with erase if needed)
+ * @brief Get file type from file_id
  */
-static int flash_write_data(off_t offset, const void *data, size_t len)
+static uint8_t file_id_to_type(uint8_t file_id)
 {
-	if (flash_dev == NULL) {
-		return NTC_STORAGE_ERR_IO;
+	if (file_id <= 0x09) {
+		return STORAGE_FILE_TYPE_NTC_TABLE;
+	} else if (file_id == STORAGE_FILE_ID_PARAMETER_SETTING) {
+		return STORAGE_FILE_TYPE_PARAMETER_SETTING;
+	} else if (file_id == STORAGE_FILE_ID_FIRMWARE) {
+		return STORAGE_FILE_TYPE_FIRMWARE;
 	}
+	return 0;
+}
 
-	/* Check if sector needs to be erased */
-	uint8_t *read_buf = k_malloc(len);
-	if (read_buf == NULL) {
-		return NTC_STORAGE_ERR_IO;
-	}
-
-	int ret = flash_read(flash_dev, offset, read_buf, len);
+/**
+ * @brief Read file header from flash
+ */
+static int read_file_header(uint32_t base_addr, struct storage_file_header *header)
+{
+	int ret;
+	/* Read first page (256 bytes) which contains the header */
+	ret = gd25qxx_read(&g_flash_dev, base_addr, g_header_buffer, STORAGE_PAGE_SIZE);
 	if (ret != 0) {
-		k_free(read_buf);
-		return NTC_STORAGE_ERR_IO;
+		return STORAGE_ERR_IO;
 	}
+	/* Copy header from buffer (first 12 bytes) */
+	memcpy(header, g_header_buffer, sizeof(struct storage_file_header));
+	return STORAGE_OK;
+}
 
-	/* Check if sector is already erased (all 0xFF) */
+/**
+ * @brief Write file header to flash
+ */
+static int write_file_header(uint32_t base_addr, const struct storage_file_header *header)
+{
+	int ret;
 	bool needs_erase = false;
-	for (size_t i = 0; i < len; i++) {
-		if (read_buf[i] != 0xFF) {
+	/* Read current page content to check if erase is needed */
+	ret = gd25qxx_read(&g_flash_dev, base_addr, g_header_buffer, STORAGE_PAGE_SIZE);
+	if (ret != 0) {
+		return STORAGE_ERR_IO;
+	}
+	/* Check if sector needs erase */
+	for (size_t i = 0; i < STORAGE_PAGE_SIZE; i++) {
+		if (g_header_buffer[i] != 0xFF) {
 			needs_erase = true;
 			break;
 		}
 	}
-	k_free(read_buf);
-
-	/* Erase sector if needed */
 	if (needs_erase) {
-		/* Align offset to sector boundary */
-		off_t sector_offset = offset & ~(NTC_STORAGE_SECTOR_SIZE - 1);
-		ret = flash_erase(flash_dev, sector_offset, NTC_STORAGE_SECTOR_SIZE);
+		/* Erase sector */
+		uint32_t sector_addr = base_addr & ~(STORAGE_SECTOR_SIZE - 1);
+		ret = gd25qxx_sector_erase(&g_flash_dev, sector_addr);
 		if (ret != 0) {
-			return NTC_STORAGE_ERR_IO;
+			return STORAGE_ERR_IO;
 		}
 	}
-
-	/* Write data */
-	ret = flash_write(flash_dev, offset, data, len);
+	/* Prepare header buffer: header + padding to 256 bytes */
+	memset(g_header_buffer, 0xFF, STORAGE_PAGE_SIZE);
+	memcpy(g_header_buffer, header, sizeof(struct storage_file_header));
+	/* Write header page */
+	ret = gd25qxx_write(&g_flash_dev, base_addr, g_header_buffer, STORAGE_PAGE_SIZE);
 	if (ret != 0) {
-		return NTC_STORAGE_ERR_IO;
+		return STORAGE_ERR_IO;
 	}
-
-	return NTC_STORAGE_OK;
+	return STORAGE_OK;
 }
 
 /**
- * @brief Validate NTC table structure
- * 
- * NTC table structure:
- * - uint32_t magic_num (at offset 0)
- * - uint32_t crc32 (at offset 4)
- * - struct ntc_table_header (at offset 8)
- * - uint32_t resistance_table[data_length]
- * - char manufacturer[12]
- * - uint32_t part_number
+ * @brief Get file physical address from file_id
  */
-static int validate_ntc_table(const uint8_t *data, size_t size,
-			      struct ntc_table_header *header)
+uint32_t storage_file_id_to_address(uint8_t file_id)
 {
-	if (data == NULL || header == NULL) {
-		return NTC_STORAGE_ERR_INVALID;
+	return file_id_to_address(file_id);
+}
+
+/**
+ * @brief Initialize storage module
+ */
+int storage_init(void)
+{
+	int ret;
+	uint8_t jedec_id[3] = {0};
+	const struct device *spi_dev = DEVICE_DT_GET(STORAGE_FLASH_SPI_DEVICE);
+	if (!device_is_ready(spi_dev)) {
+		printk("Storage: SPI device not ready\r\n");
+		return STORAGE_ERR_IO;
 	}
-
-	/* Check minimum size: magic_num + CRC32 + header */
-	if (size < sizeof(uint32_t) + sizeof(uint32_t) + sizeof(struct ntc_table_header)) {
-		return NTC_STORAGE_ERR_INVALID;
+	ret = gd25qxx_init(&g_flash_dev, spi_dev, STORAGE_FLASH_SPI_FREQ);
+	if (ret != 0) {
+		printk("Storage: Failed to initialize flash\r\n");
+		return STORAGE_ERR_IO;
 	}
-
-	/* Verify magic number */
-	uint32_t magic;
-	memcpy(&magic, data, sizeof(uint32_t));
-	if (magic != NTC_MAGIC_NTC_TABLE) {
-		return NTC_STORAGE_ERR_INVALID;
+	/* Verify flash by reading JEDEC ID */
+	ret = gd25qxx_read_jedec_id(&g_flash_dev, jedec_id);
+	if (ret != 0) {
+		printk("Storage: Failed to read JEDEC ID\r\n");
+		return STORAGE_ERR_IO;
 	}
+	printk("Storage: Flash initialized, JEDEC ID: 0x%02X 0x%02X 0x%02X\r\n",
+	       jedec_id[0], jedec_id[1], jedec_id[2]);
+	return STORAGE_OK;
+}
 
-	/* Read header (skip magic_num + CRC32) */
-	memcpy(header, data + sizeof(uint32_t) + sizeof(uint32_t),
-	       sizeof(struct ntc_table_header));
-
-	/* Validate header fields */
-	if (header->data_length == 0 || header->data_length > NTC_TABLE_MAX_ENTRIES) {
-		return NTC_STORAGE_ERR_INVALID;
+/**
+ * @brief Read file data from storage
+ */
+int storage_file_read(uint8_t file_id, uint8_t *data, size_t max_read_length,
+		      size_t *actual_length)
+{
+	int ret;
+	uint32_t base_addr = file_id_to_address(file_id);
+	if (base_addr == 0xFFFFFFFF) {
+		return STORAGE_ERR_INVALID;
 	}
-
-	if (header->temp_step == 0) {
-		return NTC_STORAGE_ERR_INVALID;
+	if (data == NULL || max_read_length == 0) {
+		return STORAGE_ERR_INVALID;
 	}
-
-	/* Calculate expected size: magic_num + CRC32 + header + resistance_table + manufacturer + part_number */
-	size_t expected_size = sizeof(uint32_t) +  /* magic_num */
-			      sizeof(uint32_t) +  /* CRC32 */
-			      sizeof(struct ntc_table_header) +
-			      (header->data_length * sizeof(uint32_t)) +
-			      NTC_MANUFACTURER_NAME_LEN +
-			      sizeof(uint32_t);
-
-	if (size < expected_size) {
-		return NTC_STORAGE_ERR_INVALID;
+	/* Read header */
+	struct storage_file_header header;
+	ret = read_file_header(base_addr, &header);
+	if (ret != STORAGE_OK) {
+		return ret;
 	}
-
+	/* Validate magic number */
+	if (header.magic != STORAGE_FILE_MAGIC) {
+		return STORAGE_ERR_NOT_FOUND;
+	}
+	/* Validate file type */
+	uint8_t expected_type = file_id_to_type(file_id);
+	if (header.file_type != expected_type) {
+		return STORAGE_ERR_INVALID;
+	}
+	/* Check if file has data */
+	if (header.data_length == 0) {
+		if (actual_length != NULL) {
+			*actual_length = 0;
+		}
+		return STORAGE_OK;
+	}
+	/* Calculate read length */
+	size_t read_len = (max_read_length < header.data_length) ?
+			  max_read_length : header.data_length;
+	/* Read data (skip header page) */
+	uint32_t data_addr = base_addr + STORAGE_PAGE_SIZE;
+	ret = gd25qxx_read(&g_flash_dev, data_addr, data, read_len);
+	if (ret != 0) {
+		return STORAGE_ERR_IO;
+	}
 	/* Verify CRC32 */
-	uint32_t stored_crc;
-	memcpy(&stored_crc, data + sizeof(uint32_t), sizeof(uint32_t));
-
-	/* Calculate CRC32 over all data except magic_num and CRC32 fields */
-	uint32_t calculated_crc = calculate_crc32(data + sizeof(uint32_t) + sizeof(uint32_t),
-						  size - sizeof(uint32_t) - sizeof(uint32_t));
-
-	if (calculated_crc != stored_crc) {
-		return NTC_STORAGE_ERR_CHECKSUM;
+	uint32_t calculated_crc = calculate_crc32(data, header.data_length);
+	if (calculated_crc != header.crc32) {
+		return STORAGE_ERR_CHECKSUM;
 	}
-
-	return NTC_STORAGE_OK;
+	if (actual_length != NULL) {
+		*actual_length = read_len;
+	}
+	return STORAGE_OK;
 }
 
-int ntc_storage_set_flash_device(const struct device *dev)
+/**
+ * @brief Write file data to storage
+ */
+int storage_file_write(uint8_t file_id, uint32_t offset, size_t data_length,
+		       const uint8_t *data)
 {
-	if (dev == NULL) {
-		return NTC_STORAGE_ERR_INVALID;
+	int ret;
+	uint32_t base_addr = file_id_to_address(file_id);
+	if (base_addr == 0xFFFFFFFF) {
+		return STORAGE_ERR_INVALID;
 	}
-
-	if (!device_is_ready(dev)) {
-		return NTC_STORAGE_ERR_IO;
+	if (data == NULL || data_length == 0) {
+		return STORAGE_ERR_INVALID;
 	}
-
-	flash_dev = dev;
-	return NTC_STORAGE_OK;
-}
-
-int ntc_storage_init(void)
-{
-	/* Validate flash device is set */
-	if (flash_dev == NULL) {
-		printk("NTC Storage: Flash device not set. Call ntc_storage_set_flash_device() first.\n");
-		return NTC_STORAGE_ERR_IO;
+	/* Check offset + data_length doesn't exceed max file size */
+	if (offset + data_length > STORAGE_MAX_FILE_SIZE) {
+		return STORAGE_ERR_RANGE;
 	}
-
-	if (!device_is_ready(flash_dev)) {
-		printk("NTC Storage: Flash device not ready\n");
-		return NTC_STORAGE_ERR_IO;
-	}
-
-	return NTC_STORAGE_OK;
-}
-
-int ntc_storage_read_system_config(struct ntc_system_config *config)
-{
-	if (config == NULL) {
-		return NTC_STORAGE_ERR_INVALID;
-	}
-
-	int ret = flash_read_data(NTC_STORAGE_CONFIG_BASE, config,
-				  sizeof(struct ntc_system_config));
-	if (ret != NTC_STORAGE_OK) {
-		return ret;
-	}
-
-	/* Verify magic number */
-	if (config->magic_num != NTC_MAGIC_SYSTEM_CONFIG) {
-		return NTC_STORAGE_ERR_INVALID;
-	}
-
-	/* Verify CRC32 (calculate over all data except magic_num and CRC32 fields) */
-	uint32_t stored_crc = config->crc32;
-	uint32_t calculated_crc = calculate_crc32((const uint8_t *)config +
-						  sizeof(uint32_t) + sizeof(uint32_t),
-						  sizeof(struct ntc_system_config) -
-						  sizeof(uint32_t) - sizeof(uint32_t));
-
-	if (calculated_crc != stored_crc) {
-		return NTC_STORAGE_ERR_CHECKSUM;
-	}
-
-	return NTC_STORAGE_OK;
-}
-
-int ntc_storage_write_system_config(const struct ntc_system_config *config)
-{
-	if (config == NULL) {
-		return NTC_STORAGE_ERR_INVALID;
-	}
-
-	/* Validate backlight brightness */
-	if (config->backlight_brightness > 255) {
-		return NTC_STORAGE_ERR_RANGE;
-	}
-
-	/* Prepare config with magic number and CRC32 */
-	struct ntc_system_config config_with_crc;
-	memcpy(&config_with_crc, config, sizeof(struct ntc_system_config));
-	
-	/* Set magic number */
-	config_with_crc.magic_num = NTC_MAGIC_SYSTEM_CONFIG;
-	
-	/* Calculate and set CRC32 (calculate over all data except magic_num and CRC32 fields) */
-	config_with_crc.crc32 = 0;
-	config_with_crc.crc32 = calculate_crc32((const uint8_t *)&config_with_crc +
-						sizeof(uint32_t) + sizeof(uint32_t),
-						sizeof(struct ntc_system_config) -
-						sizeof(uint32_t) - sizeof(uint32_t));
-
-	return flash_write_data(NTC_STORAGE_CONFIG_BASE, &config_with_crc,
-			       sizeof(struct ntc_system_config));
-}
-
-int ntc_storage_read_channel_config(uint8_t channel,
-				    struct ntc_channel_config *config)
-{
-	if (config == NULL) {
-		return NTC_STORAGE_ERR_INVALID;
-	}
-
-	if (channel >= NTC_CHANNEL_COUNT) {
-		return NTC_STORAGE_ERR_RANGE;
-	}
-
-	int ret = flash_read_data(CHANNEL_ADDR(channel), config,
-				  sizeof(struct ntc_channel_config));
-	if (ret != NTC_STORAGE_OK) {
-		return ret;
-	}
-
-	/* Verify magic number */
-	if (config->magic_num != NTC_MAGIC_CHANNEL_CONFIG) {
-		return NTC_STORAGE_ERR_INVALID;
-	}
-
-	/* Verify CRC32 (calculate over all data except magic_num and CRC32 fields) */
-	uint32_t stored_crc = config->crc32;
-	uint32_t calculated_crc = calculate_crc32((const uint8_t *)config +
-						  sizeof(uint32_t) + sizeof(uint32_t),
-						  sizeof(struct ntc_channel_config) -
-						  sizeof(uint32_t) - sizeof(uint32_t));
-
-	if (calculated_crc != stored_crc) {
-		return NTC_STORAGE_ERR_CHECKSUM;
-	}
-
-	return NTC_STORAGE_OK;
-}
-
-int ntc_storage_write_channel_config(uint8_t channel,
-				     const struct ntc_channel_config *config)
-{
-	if (config == NULL) {
-		return NTC_STORAGE_ERR_INVALID;
-	}
-
-	if (channel >= NTC_CHANNEL_COUNT) {
-		return NTC_STORAGE_ERR_RANGE;
-	}
-
-	/* Validate NTC table index */
-	if (config->ntc_table_index != NTC_TABLE_INDEX_INVALID &&
-	    config->ntc_table_index >= NTC_TABLE_MAX_COUNT) {
-		return NTC_STORAGE_ERR_RANGE;
-	}
-
-	/* Prepare config with magic number and CRC32 */
-	struct ntc_channel_config config_with_crc;
-	memcpy(&config_with_crc, config, sizeof(struct ntc_channel_config));
-	
-	/* Set magic number */
-	config_with_crc.magic_num = NTC_MAGIC_CHANNEL_CONFIG;
-	
-	/* Calculate and set CRC32 (calculate over all data except magic_num and CRC32 fields) */
-	config_with_crc.crc32 = 0;
-	config_with_crc.crc32 = calculate_crc32((const uint8_t *)&config_with_crc +
-						sizeof(uint32_t) + sizeof(uint32_t),
-						sizeof(struct ntc_channel_config) -
-						sizeof(uint32_t) - sizeof(uint32_t));
-
-	return flash_write_data(CHANNEL_ADDR(channel), &config_with_crc,
-			       sizeof(struct ntc_channel_config));
-}
-
-int ntc_storage_load_table(const uint8_t *data, size_t size,
-			   uint8_t *table_index)
-{
-	if (data == NULL || table_index == NULL) {
-		return NTC_STORAGE_ERR_INVALID;
-	}
-
-	if (size > NTC_STORAGE_NTC_TABLE_SIZE) {
-		return NTC_STORAGE_ERR_INVALID;
-	}
-
-	/* Validate table structure */
-	struct ntc_table_header header;
-	int ret = validate_ntc_table(data, size, &header);
-	if (ret != NTC_STORAGE_OK) {
-		return ret;
-	}
-
-	/* Find first available slot or use slot 0 if all are used */
-	uint8_t slot = NTC_TABLE_MAX_COUNT;
-	for (uint8_t i = 0; i < NTC_TABLE_MAX_COUNT; i++) {
-		bool exists;
-		ret = ntc_storage_table_exists(i, &exists);
-		if (ret != NTC_STORAGE_OK) {
-			continue;
-		}
-		if (!exists) {
-			slot = i;
-			break;
-		}
-	}
-
-	/* If all slots are used, use slot 0 (overwrite) */
-	if (slot == NTC_TABLE_MAX_COUNT) {
-		slot = 0;
-	}
-
-	/* Write table to flash */
-	ret = flash_write_data(NTC_TABLE_ADDR(slot), data, size);
-	if (ret != NTC_STORAGE_OK) {
-		return ret;
-	}
-
-	*table_index = slot;
-	return NTC_STORAGE_OK;
-}
-
-int ntc_storage_get_table_info(uint8_t table_index,
-			       struct ntc_table_info *info)
-{
-	if (info == NULL) {
-		return NTC_STORAGE_ERR_INVALID;
-	}
-
-	if (table_index >= NTC_TABLE_MAX_COUNT) {
-		return NTC_STORAGE_ERR_RANGE;
-	}
-
-	/* Check if table exists (all 0xFF means erased/empty) */
-	uint8_t check_byte;
-	int ret = flash_read_data(NTC_TABLE_ADDR(table_index), &check_byte, 1);
-	if (ret != NTC_STORAGE_OK) {
-		return ret;
-	}
-
-	if (check_byte == 0xFF) {
-		return NTC_STORAGE_ERR_NOT_FOUND;
-	}
-
-	/* Verify magic number */
-	uint32_t magic;
-	ret = flash_read_data(NTC_TABLE_ADDR(table_index), &magic, sizeof(uint32_t));
-	if (ret != NTC_STORAGE_OK) {
-		return ret;
-	}
-
-	if (magic != NTC_MAGIC_NTC_TABLE) {
-		return NTC_STORAGE_ERR_INVALID;
-	}
-
-	/* Read table header (skip magic_num + CRC32) */
-	struct ntc_table_header header;
-	ret = flash_read_data(NTC_TABLE_ADDR(table_index) + sizeof(uint32_t) + sizeof(uint32_t),
-			     &header, sizeof(struct ntc_table_header));
-	if (ret != NTC_STORAGE_OK) {
-		return ret;
-	}
-
-	/* Validate header fields */
-	if (header.data_length == 0 || header.data_length > NTC_TABLE_MAX_ENTRIES) {
-		return NTC_STORAGE_ERR_INVALID;
-	}
-
-	if (header.temp_step == 0) {
-		return NTC_STORAGE_ERR_INVALID;
-	}
-
-	/* Read entire table for CRC32 verification */
-	size_t table_size = sizeof(uint32_t) +  /* magic_num */
-			   sizeof(uint32_t) +  /* CRC32 */
-			   sizeof(struct ntc_table_header) +
-			   (header.data_length * sizeof(uint32_t)) +
-			   NTC_MANUFACTURER_NAME_LEN +
-			   sizeof(uint32_t);
-
-	if (table_size > NTC_STORAGE_NTC_TABLE_SIZE) {
-		return NTC_STORAGE_ERR_INVALID;
-	}
-
-	uint8_t *table_buf = k_malloc(table_size);
-	if (table_buf == NULL) {
-		return NTC_STORAGE_ERR_IO;
-	}
-
-	ret = flash_read_data(NTC_TABLE_ADDR(table_index), table_buf, table_size);
-	if (ret != NTC_STORAGE_OK) {
-		k_free(table_buf);
-		return ret;
-	}
-
-	/* Validate table structure and CRC32 */
-	struct ntc_table_header validate_header;
-	ret = validate_ntc_table(table_buf, table_size, &validate_header);
-	if (ret != NTC_STORAGE_OK) {
-		k_free(table_buf);
-		return ret;
-	}
-
-	/* Copy header info */
-	info->temp_min = header.temp_min;
-	info->temp_step = header.temp_step;
-	info->data_length = header.data_length;
-
-	/* Read manufacturer name and part number */
-	off_t name_offset = sizeof(uint32_t) +  /* magic_num */
-			   sizeof(uint32_t) +  /* CRC32 */
-			   sizeof(struct ntc_table_header) +
-			   (header.data_length * sizeof(uint32_t));
-
-	memcpy(info->manufacturer, table_buf + name_offset, NTC_MANUFACTURER_NAME_LEN);
-	memcpy(&info->part_number, table_buf + name_offset + NTC_MANUFACTURER_NAME_LEN,
-	       sizeof(uint32_t));
-
-	/* Ensure null termination */
-	info->manufacturer[NTC_MANUFACTURER_NAME_LEN - 1] = '\0';
-
-	k_free(table_buf);
-	return NTC_STORAGE_OK;
-}
-
-int ntc_storage_get_resistance(uint8_t table_index, int16_t temperature,
-			       uint32_t *resistance)
-{
-	if (resistance == NULL) {
-		return NTC_STORAGE_ERR_INVALID;
-	}
-
-	if (table_index >= NTC_TABLE_MAX_COUNT) {
-		return NTC_STORAGE_ERR_RANGE;
-	}
-
-	/* Check if table exists */
-	uint8_t check_byte;
-	int ret = flash_read_data(NTC_TABLE_ADDR(table_index), &check_byte, 1);
-	if (ret != NTC_STORAGE_OK) {
-		return ret;
-	}
-
-	if (check_byte == 0xFF) {
-		return NTC_STORAGE_ERR_NOT_FOUND;
-	}
-
-	/* Verify magic number */
-	uint32_t magic;
-	ret = flash_read_data(NTC_TABLE_ADDR(table_index), &magic, sizeof(uint32_t));
-	if (ret != NTC_STORAGE_OK) {
-		return ret;
-	}
-
-	if (magic != NTC_MAGIC_NTC_TABLE) {
-		return NTC_STORAGE_ERR_INVALID;
-	}
-
-	/* Read table header (skip magic_num + CRC32) */
-	struct ntc_table_header header;
-	ret = flash_read_data(NTC_TABLE_ADDR(table_index) + sizeof(uint32_t) + sizeof(uint32_t),
-			     &header, sizeof(struct ntc_table_header));
-	if (ret != NTC_STORAGE_OK) {
-		return ret;
-	}
-
-	/* Validate header fields */
-	if (header.data_length == 0 || header.data_length > NTC_TABLE_MAX_ENTRIES) {
-		return NTC_STORAGE_ERR_INVALID;
-	}
-
-	if (header.temp_step == 0) {
-		return NTC_STORAGE_ERR_INVALID;
-	}
-
-	/* Calculate temperature range */
-	int16_t temp_max = header.temp_min +
-			  (int16_t)(header.data_length - 1) * header.temp_step;
-
-	/* Check if temperature is within range */
-	if (temperature < header.temp_min || temperature > temp_max) {
-		return NTC_STORAGE_ERR_RANGE;
-	}
-
-	/* Calculate index in table */
-	int16_t temp_diff = temperature - header.temp_min;
-	uint16_t index = temp_diff / header.temp_step;
-	
-	/* Handle boundary case */
-	if (index >= header.data_length) {
-		index = header.data_length - 1;
-	}
-
-	/* Read resistance value (skip magic_num + CRC32 + header) */
-	off_t resistance_offset = NTC_TABLE_ADDR(table_index) +
-				 sizeof(uint32_t) +  /* magic_num */
-				 sizeof(uint32_t) +  /* CRC32 */
-				 sizeof(struct ntc_table_header) +
-				 (index * sizeof(uint32_t));
-
-	ret = flash_read_data(resistance_offset, resistance, sizeof(uint32_t));
-	if (ret != NTC_STORAGE_OK) {
-		return ret;
-	}
-
-	/* Linear interpolation if needed */
-	if (index < header.data_length - 1) {
-		int16_t temp_at_index = header.temp_min + index * header.temp_step;
-		int16_t temp_next = temp_at_index + header.temp_step;
-		
-		if (temperature > temp_at_index && temperature < temp_next) {
-			uint32_t resistance_next;
-			off_t next_offset = resistance_offset + sizeof(uint32_t);
-			ret = flash_read_data(next_offset, &resistance_next,
-					     sizeof(uint32_t));
-			if (ret == NTC_STORAGE_OK) {
-				/* Linear interpolation */
-				int16_t temp_diff_curr = temperature - temp_at_index;
-				int16_t temp_diff_total = temp_next - temp_at_index;
-				
-				if (resistance_next > *resistance) {
-					uint32_t resistance_diff = resistance_next - *resistance;
-					*resistance += (resistance_diff * temp_diff_curr) / temp_diff_total;
-				} else {
-					uint32_t resistance_diff = *resistance - resistance_next;
-					*resistance -= (resistance_diff * temp_diff_curr) / temp_diff_total;
-				}
+	/* If offset is 0, check if header exists, if not write header first */
+	if (offset == 0) {
+		struct storage_file_header header;
+		ret = read_file_header(base_addr, &header);
+		/* If header doesn't exist or magic is invalid, write new header */
+		if (ret != STORAGE_OK || header.magic != STORAGE_FILE_MAGIC) {
+			header.magic = STORAGE_FILE_MAGIC;
+			header.file_type = file_id_to_type(file_id);
+			header.reserved = 0;
+			header.data_length = 0; /* Will be updated in storage_file_update_header() */
+			header.crc32 = 0; /* Will be updated in storage_file_update_header() */
+			ret = write_file_header(base_addr, &header);
+			if (ret != STORAGE_OK) {
+				return ret;
 			}
 		}
 	}
-
-	return NTC_STORAGE_OK;
-}
-
-int ntc_storage_get_temp_range(uint8_t table_index, int16_t *temp_min,
-			       int16_t *temp_max)
-{
-	if (temp_min == NULL || temp_max == NULL) {
-		return NTC_STORAGE_ERR_INVALID;
-	}
-
-	if (table_index >= NTC_TABLE_MAX_COUNT) {
-		return NTC_STORAGE_ERR_RANGE;
-	}
-
-	/* Check if table exists */
-	uint8_t check_byte;
-	int ret = flash_read_data(NTC_TABLE_ADDR(table_index), &check_byte, 1);
-	if (ret != NTC_STORAGE_OK) {
-		return ret;
-	}
-
-	if (check_byte == 0xFF) {
-		return NTC_STORAGE_ERR_NOT_FOUND;
-	}
-
-	/* Verify magic number */
-	uint32_t magic;
-	ret = flash_read_data(NTC_TABLE_ADDR(table_index), &magic, sizeof(uint32_t));
-	if (ret != NTC_STORAGE_OK) {
-		return ret;
-	}
-
-	if (magic != NTC_MAGIC_NTC_TABLE) {
-		return NTC_STORAGE_ERR_INVALID;
-	}
-
-	/* Read table header (skip magic_num + CRC32) */
-	struct ntc_table_header header;
-	ret = flash_read_data(NTC_TABLE_ADDR(table_index) + sizeof(uint32_t) + sizeof(uint32_t),
-			     &header, sizeof(struct ntc_table_header));
-	if (ret != NTC_STORAGE_OK) {
-		return ret;
-	}
-
-	/* Validate header fields */
-	if (header.data_length == 0 || header.data_length > NTC_TABLE_MAX_ENTRIES) {
-		return NTC_STORAGE_ERR_INVALID;
-	}
-
-	if (header.temp_step == 0) {
-		return NTC_STORAGE_ERR_INVALID;
-	}
-
-	*temp_min = header.temp_min;
-	*temp_max = header.temp_min +
-		   (int16_t)(header.data_length - 1) * header.temp_step;
-
-	return NTC_STORAGE_OK;
-}
-
-int ntc_storage_delete_table(uint8_t table_index)
-{
-	if (table_index >= NTC_TABLE_MAX_COUNT) {
-		return NTC_STORAGE_ERR_RANGE;
-	}
-
-	if (flash_dev == NULL) {
-		return NTC_STORAGE_ERR_IO;
-	}
-
-	/* Erase the sector */
-	int ret = flash_erase(flash_dev, NTC_TABLE_ADDR(table_index),
-			     NTC_STORAGE_NTC_TABLE_SIZE);
-	if (ret != 0) {
-		return NTC_STORAGE_ERR_IO;
-	}
-
-	return NTC_STORAGE_OK;
-}
-
-int ntc_storage_table_exists(uint8_t table_index, bool *is_used)
-{
-	if (is_used == NULL) {
-		return NTC_STORAGE_ERR_INVALID;
-	}
-
-	if (table_index >= NTC_TABLE_MAX_COUNT) {
-		return NTC_STORAGE_ERR_RANGE;
-	}
-
-	/* Read first byte of table */
-	uint8_t first_byte;
-	int ret = flash_read_data(NTC_TABLE_ADDR(table_index), &first_byte, 1);
-	if (ret != NTC_STORAGE_OK) {
-		return ret;
-	}
-
-	/* If first byte is 0xFF, sector is erased (empty) */
-	*is_used = (first_byte != 0xFF);
-
-	return NTC_STORAGE_OK;
-}
-
-int ntc_storage_list_tables(uint8_t *table_indices, uint8_t max_count,
-			    uint8_t *count)
-{
-	if (table_indices == NULL || count == NULL) {
-		return NTC_STORAGE_ERR_INVALID;
-	}
-
-	*count = 0;
-
-	for (uint8_t i = 0; i < NTC_TABLE_MAX_COUNT && *count < max_count; i++) {
-		bool exists;
-		int ret = ntc_storage_table_exists(i, &exists);
-		if (ret == NTC_STORAGE_OK && exists) {
-			table_indices[*count] = i;
-			(*count)++;
+	/* Calculate data write address (skip header page) */
+	uint32_t data_addr = base_addr + STORAGE_PAGE_SIZE + offset;
+	/* Check if we need to erase sector */
+	uint32_t sector_addr = base_addr & ~(STORAGE_SECTOR_SIZE - 1);
+	/* Check first page of data area to see if erase is needed */
+	uint32_t first_data_page = data_addr & ~(STORAGE_PAGE_SIZE - 1);
+	uint8_t check_buf[STORAGE_PAGE_SIZE];
+	ret = gd25qxx_read(&g_flash_dev, first_data_page, check_buf, STORAGE_PAGE_SIZE);
+	if (ret == 0) {
+		bool needs_erase = false;
+		for (size_t i = 0; i < STORAGE_PAGE_SIZE; i++) {
+			if (check_buf[i] != 0xFF) {
+				needs_erase = true;
+				break;
+			}
+		}
+		if (needs_erase) {
+			ret = gd25qxx_sector_erase(&g_flash_dev, sector_addr);
+			if (ret != 0) {
+				return STORAGE_ERR_IO;
+			}
 		}
 	}
-
-	return NTC_STORAGE_OK;
+	/* Write data in page-aligned chunks */
+	size_t remaining = data_length;
+	const uint8_t *src = data;
+	uint32_t current_addr = data_addr;
+	while (remaining > 0) {
+		/* Calculate chunk size (respect page boundary) */
+		uint32_t chunk_start = current_addr & ~(STORAGE_PAGE_SIZE - 1);
+		uint32_t chunk_offset = current_addr - chunk_start;
+		size_t chunk_size = STORAGE_PAGE_SIZE - chunk_offset;
+		if (chunk_size > remaining) {
+			chunk_size = remaining;
+		}
+		/* Prepare page buffer */
+		uint8_t page_buf[STORAGE_PAGE_SIZE];
+		/* Read existing page data if not at page start or not full page */
+		if (chunk_offset > 0 || chunk_size < STORAGE_PAGE_SIZE) {
+			ret = gd25qxx_read(&g_flash_dev, chunk_start, page_buf, STORAGE_PAGE_SIZE);
+			if (ret != 0) {
+				return STORAGE_ERR_IO;
+			}
+		} else {
+			memset(page_buf, 0xFF, STORAGE_PAGE_SIZE);
+		}
+		/* Copy data into page buffer */
+		memcpy(&page_buf[chunk_offset], src, chunk_size);
+		/* Write page */
+		ret = gd25qxx_write(&g_flash_dev, chunk_start, page_buf, STORAGE_PAGE_SIZE);
+		if (ret != 0) {
+			return STORAGE_ERR_IO;
+		}
+		/* Advance */
+		src += chunk_size;
+		current_addr += chunk_size;
+		remaining -= chunk_size;
+	}
+	return STORAGE_OK;
 }
 
+/**
+ * @brief Update file header (CRC32 and data_length)
+ */
+int storage_file_update_header(uint8_t file_id, uint32_t file_size)
+{
+	int ret;
+	uint32_t base_addr = file_id_to_address(file_id);
+	if (base_addr == 0xFFFFFFFF) {
+		return STORAGE_ERR_INVALID;
+	}
+	if (file_size > STORAGE_MAX_FILE_SIZE) {
+		return STORAGE_ERR_RANGE;
+	}
+	/* Read current header */
+	struct storage_file_header header;
+	ret = read_file_header(base_addr, &header);
+	if (ret != STORAGE_OK) {
+		return ret;
+	}
+	/* Validate magic */
+	if (header.magic != STORAGE_FILE_MAGIC) {
+		return STORAGE_ERR_NOT_FOUND;
+	}
+	/* Read all file data to calculate CRC32 */
+	/* Use static buffer to avoid large stack allocation */
+	uint8_t *data_buf = k_malloc(file_size);
+	if (data_buf == NULL) {
+		return STORAGE_ERR_IO;
+	}
+	uint32_t data_addr = base_addr + STORAGE_PAGE_SIZE;
+	ret = gd25qxx_read(&g_flash_dev, data_addr, data_buf, file_size);
+	if (ret != 0) {
+		k_free(data_buf);
+		return STORAGE_ERR_IO;
+	}
+	/* Calculate CRC32 */
+	uint32_t crc32 = calculate_crc32(data_buf, file_size);
+	k_free(data_buf);
+	/* Update header */
+	header.data_length = (uint16_t)file_size;
+	header.crc32 = crc32;
+	/* Write updated header */
+	ret = write_file_header(base_addr, &header);
+	if (ret != STORAGE_OK) {
+		return ret;
+	}
+	return STORAGE_OK;
+}
+
+/**
+ * @brief Validate file header and CRC32
+ */
+int storage_file_validate(uint8_t file_id)
+{
+	int ret;
+	uint32_t base_addr = file_id_to_address(file_id);
+	if (base_addr == 0xFFFFFFFF) {
+		return STORAGE_ERR_INVALID;
+	}
+	/* Read header */
+	struct storage_file_header header;
+	ret = read_file_header(base_addr, &header);
+	if (ret != STORAGE_OK) {
+		return ret;
+	}
+	/* Validate magic */
+	if (header.magic != STORAGE_FILE_MAGIC) {
+		return STORAGE_ERR_NOT_FOUND;
+	}
+	/* Validate file type */
+	uint8_t expected_type = file_id_to_type(file_id);
+	if (header.file_type != expected_type) {
+		return STORAGE_ERR_INVALID;
+	}
+	/* If no data, consider it valid */
+	if (header.data_length == 0) {
+		return STORAGE_OK;
+	}
+	/* Read data and verify CRC32 */
+	uint8_t *data_buf = k_malloc(header.data_length);
+	if (data_buf == NULL) {
+		return STORAGE_ERR_IO;
+	}
+	uint32_t data_addr = base_addr + STORAGE_PAGE_SIZE;
+	ret = gd25qxx_read(&g_flash_dev, data_addr, data_buf, header.data_length);
+	if (ret != 0) {
+		k_free(data_buf);
+		return STORAGE_ERR_IO;
+	}
+	/* Calculate and verify CRC32 */
+	uint32_t calculated_crc = calculate_crc32(data_buf, header.data_length);
+	k_free(data_buf);
+	if (calculated_crc != header.crc32) {
+		return STORAGE_ERR_CHECKSUM;
+	}
+	return STORAGE_OK;
+}
+
+/**
+ * @brief Delete file from storage
+ */
+int storage_file_delete(uint8_t file_id, uint32_t size)
+{
+	int ret;
+	uint32_t base_addr = file_id_to_address(file_id);
+	if (base_addr == 0xFFFFFFFF) {
+		return STORAGE_ERR_INVALID;
+	}
+
+	/* Erase the entire sector containing the file */
+	uint32_t sector_addr = base_addr & ~(STORAGE_SECTOR_SIZE - 1);
+	ret = gd25qxx_sector_erase(&g_flash_dev, sector_addr);
+	if (ret != 0) {
+		return STORAGE_ERR_IO;
+	}
+	return STORAGE_OK;
+}

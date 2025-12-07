@@ -78,5 +78,12 @@ int32_t parameter_get_value(uint8_t code);
  */
 int parameter_set_value(uint8_t code, int32_t value);
 
+/**
+ * @brief Get array pointer to all parameter values
+ *
+ * @return Pointer to parameter value array (int32_t[PARAM_TYPE_MAX])
+ */
+int32_t *parameter_get_array(void);
+
 #endif /* _PARAMETER_H_ */
 

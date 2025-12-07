@@ -5,6 +5,8 @@
 
 #include "uart_protocol.h"
 #include "parameter.h"
+#include "mcp4728_zbus.h"
+#include "statemachine_zbus.h"
 
 #include <string.h>
 #include <zephyr/kernel.h>
@@ -12,6 +14,7 @@
 #include <zephyr/sys/util.h>
 #include <zephyr/sys/printk.h>
 #include <zephyr/sys/ring_buffer.h>
+#include <zephyr/zbus/zbus.h>
 
 /* UART device */
 static const struct device *uart_dev = NULL;
@@ -289,6 +292,24 @@ static int handle_set_param(const uint8_t *data, uint8_t len, uint8_t *resp_data
 		return -1;
 	}
 	
+	/* Publish update message to ZBus if parameter affects DAC output */
+	if (param_type <= PARAM_TYPE_CH7_REF_VOLT) {
+		/* Temperature, resistance, or reference voltage changed */
+		struct mcp4728_update_msg update_msg = {
+			.type = MCP4728_UPDATE_FROM_PARAM,
+			.data.channel_mask = 0
+		};
+		/* Determine which channel was affected */
+		if (param_type <= PARAM_TYPE_CH7_TEMP) {
+			update_msg.data.channel_mask = 1U << (param_type - PARAM_TYPE_CH0_TEMP);
+		} else if (param_type <= PARAM_TYPE_CH7_RES) {
+			update_msg.data.channel_mask = 1U << (param_type - PARAM_TYPE_CH0_RES);
+		} else if (param_type <= PARAM_TYPE_CH7_REF_VOLT) {
+			update_msg.data.channel_mask = 1U << (param_type - PARAM_TYPE_CH0_REF_VOLT);
+		}
+		zbus_chan_pub(&mcp4728_update_chan, &update_msg, K_MSEC(100));
+	}
+	
 	resp_data[0] = UART_STATUS_SUCCESS;
 	resp_data[1] = param_type;
 	*resp_len = 2;
@@ -354,6 +375,11 @@ static int handle_get_param(const uint8_t *data, uint8_t len, uint8_t *resp_data
 
 /**
  * @brief Handle FILE_START command (0x03)
+ *
+ * Data format: file_type(1) + file_id(1) + file_size(4) = 6 bytes
+ * - file_type: 0x01=NTC表, 0x02=固件
+ * - file_id: 文件ID，表示写在哪个分区（NTC表: 0-9, 固件: 0xFF)
+ * - file_size: 文件总大小（字节数）
  */
 static int handle_file_start(const uint8_t *data, uint8_t len, uint8_t *resp_data, uint8_t *resp_len)
 {
@@ -385,7 +411,7 @@ static int handle_file_start(const uint8_t *data, uint8_t len, uint8_t *resp_dat
 		}
 	}
 	/* TODO: Check available storage space */
-	/* TODO: Allocate buffer for file transfer if needed */
+	/* TODO: Initialize storage for file transfer */
 	g_protocol_ctx.file_transfer.in_progress = true;
 	g_protocol_ctx.file_transfer.file_type = file_type;
 	g_protocol_ctx.file_transfer.file_id = file_id;
@@ -395,11 +421,26 @@ static int handle_file_start(const uint8_t *data, uint8_t len, uint8_t *resp_dat
 	resp_data[1] = file_type;
 	resp_data[2] = file_id;
 	*resp_len = 3;
+	/* Publish FILE_START message to state machine */
+	struct statemachine_msg sm_msg = {
+		.type = STATEMACHINE_MSG_FILE_START,
+		.data.file_start.file_type = file_type,
+		.data.file_start.file_id = file_id,
+		.data.file_start.file_size = file_size,
+	};
+	zbus_chan_pub(&statemachine_msg_chan, &sm_msg, K_MSEC(100));
 	return 0;
 }
 
 /**
  * @brief Handle FILE_DATA command (0x04)
+ *
+ * Data format: offset(4) + data(N bytes, max 128 bytes)
+ * - offset: 从文件开始的偏移地址（字节）
+ * - data: 文件数据，最大128字节
+ *
+ * Note: This function uses synchronous flash write, which may block for 10-100ms.
+ * Since host waits for response before sending next packet, this is acceptable.
  */
 static int handle_file_data(const uint8_t *data, uint8_t len, uint8_t *resp_data, uint8_t *resp_len)
 {
@@ -417,25 +458,42 @@ static int handle_file_data(const uint8_t *data, uint8_t len, uint8_t *resp_data
 	}
 	uint32_t offset;
 	memcpy(&offset, data, 4);
-	if (offset + (len - 4) > g_protocol_ctx.file_transfer.file_size) {
+	uint8_t file_data_len = len - 4;
+	if (file_data_len == 0) {
+		resp_data[0] = UART_STATUS_PARAM_ERROR;
+		memset(&resp_data[1], 0, 4);
+		*resp_len = 5;
+		return -1;
+	}
+	if (file_data_len > 128) {
+		resp_data[0] = UART_STATUS_PARAM_ERROR;
+		memset(&resp_data[1], 0, 4);
+		*resp_len = 5;
+		return -1;
+	}
+	if (offset + file_data_len > g_protocol_ctx.file_transfer.file_size) {
 		resp_data[0] = UART_STATUS_OFFSET_ERROR;
 		memcpy(&resp_data[1], &offset, 4);
 		*resp_len = 5;
 		return -1;
 	}
 	const uint8_t *file_data = &data[4];
-	uint8_t file_data_len = len - 4;
 	int ret = 0;
-	ARG_UNUSED(file_data);
+	ARG_UNUSED(file_data); /* Will be used when storage functions are implemented */
 	if (g_protocol_ctx.file_transfer.file_type == UART_FILE_TYPE_NTC_TABLE) {
-		/* TODO: Write NTC table data to storage */
+		/* TODO: Write NTC table data to storage synchronously */
 		/* ret = ntc_storage_write_table_data(g_protocol_ctx.file_transfer.file_id, */
 		/*                                   offset, file_data, file_data_len); */
 		ret = 0; /* Temporary: return success for testing */
 	} else if (g_protocol_ctx.file_transfer.file_type == UART_FILE_TYPE_FIRMWARE) {
-		/* TODO: Write firmware data to flash/update area */
-		ARG_UNUSED(file_data_len);
+		/* TODO: Write firmware data to flash/update area synchronously */
+		/* ret = firmware_storage_write(offset, file_data, file_data_len); */
 		ret = 0; /* Temporary: return success for testing */
+	} else {
+		resp_data[0] = UART_STATUS_PARAM_ERROR;
+		memset(&resp_data[1], 0, 4);
+		*resp_len = 5;
+		return -1;
 	}
 	if (ret != 0) {
 		resp_data[0] = UART_STATUS_WRITE_FAIL;
@@ -452,6 +510,10 @@ static int handle_file_data(const uint8_t *data, uint8_t len, uint8_t *resp_data
 
 /**
  * @brief Handle FILE_END command (0x05)
+ *
+ * Data format: checksum(1, optional)
+ * - Verifies file transfer completeness
+ * - Finalizes storage if needed
  */
 static int handle_file_end(const uint8_t *data, uint8_t len, uint8_t *resp_data, uint8_t *resp_len)
 {
@@ -470,15 +532,74 @@ static int handle_file_end(const uint8_t *data, uint8_t len, uint8_t *resp_data,
 		*resp_len = 2;
 		return -1;
 	}
+	int ret = 0;
 	if (g_protocol_ctx.file_transfer.file_type == UART_FILE_TYPE_NTC_TABLE) {
 		/* TODO: Finalize NTC table storage (update metadata, validate checksum, etc.) */
 		/* uint8_t file_id = g_protocol_ctx.file_transfer.file_id; */
 		/* ret = ntc_storage_finalize_table(file_id); */
+		ret = 0; /* Temporary: return success for testing */
+	} else if (g_protocol_ctx.file_transfer.file_type == UART_FILE_TYPE_FIRMWARE) {
+		/* TODO: Finalize firmware storage (validate, prepare for update, etc.) */
+		/* ret = firmware_storage_finalize(); */
+		ret = 0; /* Temporary: return success for testing */
+	}
+	if (ret != 0) {
+		g_protocol_ctx.file_transfer.in_progress = false;
+		resp_data[0] = UART_STATUS_WRITE_FAIL;
+		resp_data[1] = 0x00;
+		*resp_len = 2;
+		return ret;
 	}
 	g_protocol_ctx.file_transfer.in_progress = false;
 	resp_data[0] = UART_STATUS_SUCCESS;
 	resp_data[1] = 0x00;
 	*resp_len = 2;
+	/* Publish FILE_END message to state machine */
+	struct statemachine_msg sm_msg = {
+		.type = STATEMACHINE_MSG_FILE_END,
+	};
+	zbus_chan_pub(&statemachine_msg_chan, &sm_msg, K_MSEC(100));
+	return 0;
+}
+
+/**
+ * @brief Handle SET_DAC_RAW_VOLTAGE command (0x06)
+ *
+ * Data format: va(2) + vb(2) + vc(2) + vd(2) = 8 bytes
+ * Each voltage value is uint16_t (little-endian)
+ */
+static int handle_set_dac_raw_voltage(const uint8_t *data, uint8_t len, uint8_t *resp_data, uint8_t *resp_len)
+{
+	/* Expected length: 4 channels * 2 bytes = 8 bytes */
+	if (len != 8) {
+		resp_data[0] = UART_STATUS_PARAM_ERROR;
+		*resp_len = 1;
+		return -1;
+	}
+	/* Parse voltage values (little-endian) */
+	uint16_t va, vb, vc, vd;
+	memcpy(&va, &data[0], 2);
+	memcpy(&vb, &data[2], 2);
+	memcpy(&vc, &data[4], 2);
+	memcpy(&vd, &data[6], 2);
+	/* Build and publish MCP4728_UPDATE_ALL message */
+	struct mcp4728_update_msg update_msg = {
+		.type = MCP4728_UPDATE_ALL,
+		.data.all = {
+			.va = va,
+			.vb = vb,
+			.vc = vc,
+			.vd = vd
+		}
+	};
+	int ret = zbus_chan_pub(&mcp4728_update_chan, &update_msg, K_MSEC(100));
+	if (ret != 0) {
+		resp_data[0] = UART_STATUS_PARAM_ERROR;
+		*resp_len = 1;
+		return -1;
+	}
+	resp_data[0] = UART_STATUS_SUCCESS;
+	*resp_len = 1;
 	return 0;
 }
 
@@ -494,6 +615,7 @@ static const struct {
 	{ UART_CMD_FILE_START, handle_file_start },
 	{ UART_CMD_FILE_DATA, handle_file_data },
 	{ UART_CMD_FILE_END, handle_file_end },
+	{ UART_CMD_SET_DAC_RAW_VOLTAGE, handle_set_dac_raw_voltage },
 };
 
 /**

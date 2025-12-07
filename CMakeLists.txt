@@ -8,12 +8,16 @@ target_sources(app PRIVATE
     src/encoder.c
     src/tmr_cnt.c
     src/mcp4728.c
+    src/mcp4728_zbus.c
+    src/mcp4728_task.c
+    src/statemachine_zbus.c
+    src/statemachine_task.c
     src/gd25qxx.c
-    src/storage_test.c
     src/mcp4728_test.c
     src/st7735s.c
     src/parameter.c
     src/uart_protocol.c
+    src/ntc_storage.c
     component/MultiButton/multi_button.c
 )
 target_include_directories(app PRIVATE

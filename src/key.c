@@ -2,10 +2,11 @@
 #include <zephyr/device.h>
 #include <zephyr/drivers/gpio.h>
 #include <zephyr/devicetree.h>
+#include <zephyr/zbus/zbus.h>
 
 #include "multi_button.h"
 #include "key.h"
-#include "input.h"
+#include "statemachine_zbus.h"
 
 #define KEY_COUNT 5
 
@@ -41,8 +42,8 @@ static void key_emit_event(Button *btn, enum key_event_type event)
 		return;
 	}
 
-	struct input_message msg = {
-		.type = INPUT_TYPE_KEY,
+	struct statemachine_msg msg = {
+		.type = STATEMACHINE_MSG_KEY,
 		.data.key = {
 			.code = btn->button_id,
 			.event = event,
@@ -50,7 +51,7 @@ static void key_emit_event(Button *btn, enum key_event_type event)
 		}
 	};
 
-	(void)k_msgq_put(input_msgq(), &msg, K_NO_WAIT);
+	(void)zbus_chan_pub(&statemachine_msg_chan, &msg, K_MSEC(100));
 }
 
 static void key_press_up_cb(Button *btn)

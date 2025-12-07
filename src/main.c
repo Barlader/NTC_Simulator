@@ -22,6 +22,10 @@
 #include "mcp4728_test.h"
 #include "st7735s.h"
 #include "uart_protocol.h"
+#include "mcp4728_task.h"
+#include "statemachine_task.h"
+#include "ntc_storage.h"
+#include "parameter.h"
 
 static const struct device *clk = DEVICE_DT_GET(DT_NODELABEL(rcc));
 static const struct device *i2c_dev = DEVICE_DT_GET(DT_ALIAS(my_i2c_bus));
@@ -85,6 +89,11 @@ int main(void)
 	}
 	#endif
 
+	key_init();
+	encoder_init();
+	encoder_start(50);  /* Start periodic encoder reading with 50ms period */
+
+
 	/* Initialize UART protocol module */
 	lcd_init();
 	
@@ -96,6 +105,30 @@ int main(void)
 	lcd_fill_rectangle(0, 0, 159, 79, RGB888_TO_RGB565(255, 0, 0));	
 	printk("UART protocol initialized successfully\r\n");
 
+	/* Initialize state machine task */
+	if (statemachine_task_init() != 0) {
+		printk("StateMachine task init failed\r\n");
+		return -1;
+	}
+
+	storage_init();
+	/* Read parameter settings from storage */
+	size_t actual_length = 0;
+	int ret_storage = storage_file_read(STORAGE_FILE_ID_PARAMETER_SETTING, 
+					    (uint8_t *)parameter_get_array(), 
+					    PARAM_TYPE_MAX * sizeof(int32_t), 
+					    &actual_length);
+	if (ret_storage == 0 && actual_length > 0) {
+		/* Load parameters from storage */
+		printk("Parameters loaded from storage: %u bytes\r\n", (unsigned int)actual_length);
+	}
+	
+	/* Initialize MCP4728 control task */
+	if (mcp4728_task_init() != 0) {
+		printk("MCP4728 task init failed\r\n");
+		return -1;
+	}
+	
 	while (1) {
 		#if USE_HORIZONTAL == 0 || USE_HORIZONTAL == 1
 		// 绘制一个红色矩形，从(10, 20)到(50, 60)
@@ -149,9 +182,6 @@ int main(void)
 		k_sleep(K_MSEC(1000));
 		#endif
 	}
-	// key_init();
-	// encoder_init();
-	// encoder_start(50);  /* Start periodic encoder reading with 50ms period */
 
 	/* Storage test */
 	printk("Before SPI test...\r\n");
@@ -161,12 +191,7 @@ int main(void)
 		return -1;
 	}
 
-	/* MCP4728 test */
-	mcp4728_init();
-	mcp4728_software_reset();
-	k_sleep(K_MSEC(100));
-	mcp4728_fast_write_all(0, 0, 0, 0);
-	k_sleep(K_MSEC(100));
+
 	mcp4728_test();
 
 	#if INPUT_ENABLED

@@ -30,6 +30,7 @@
 #define UART_CMD_FILE_START		0x03
 #define UART_CMD_FILE_DATA		0x04
 #define UART_CMD_FILE_END		0x05
+#define UART_CMD_SET_DAC_RAW_VOLTAGE	0x06
 
 /* Command codes: Response from device to host */
 #define UART_CMD_RESP_SET_PARAM		0x81
@@ -37,6 +38,7 @@
 #define UART_CMD_RESP_FILE_START	0x83
 #define UART_CMD_RESP_FILE_DATA		0x84
 #define UART_CMD_RESP_FILE_END		0x85
+#define UART_CMD_RESP_SET_DAC_RAW_VOLTAGE	0x86
 
 /* Parameter types */
 /* Temperature (0x00-0x07) */
@@ -142,7 +144,6 @@ struct uart_file_transfer {
 	uint8_t file_id;
 	uint32_t file_size;
 	uint32_t received_size;
-	uint8_t *buffer;
 };
 
 /**

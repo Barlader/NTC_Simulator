@@ -78,3 +78,17 @@ int parameter_set_value(uint8_t code, int32_t value)
 	return 0;
 }
 
+/**
+ * @brief Get array pointer to all parameter values
+ *
+ * This function returns a pointer to the internal parameter value array.
+ * The array contains PARAM_TYPE_MAX elements, each element is int32_t.
+ * Array index directly corresponds to parameter type code.
+ *
+ * @return Pointer to parameter value array (int32_t[PARAM_TYPE_MAX])
+ */
+int32_t *parameter_get_array(void)
+{
+	return (int32_t *)&param_table[0];
+}
+

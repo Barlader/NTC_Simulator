@@ -1,16 +1,19 @@
 #include "encoder.h"
-#include "input.h"
+#include "statemachine_zbus.h"
 
 #include <stdbool.h>
 #include <zephyr/kernel.h>
 #include <zephyr/sys/printk.h>
 #include <zephyr/devicetree.h>
 #include <zephyr/drivers/sensor.h>
+#include <zephyr/zbus/zbus.h>
 
 static const struct device *sensor_dev = DEVICE_DT_GET(DT_ALIAS(encoder0));
 static struct k_work_delayable encoder_work;
 static bool encoder_running = false;
 static uint32_t encoder_period_ms = 50;
+static struct sensor_value last_angle = {0, 0};
+static bool last_angle_valid = false;
 
 /* Periodic encoder read */
 static void encoder_read_work_handler(struct k_work *work)
@@ -36,15 +39,34 @@ static void encoder_read_work_handler(struct k_work *work)
 		return;
 	}
 
-	/* Send encoder message to input queue */
-	struct input_message msg = {
-		.type = INPUT_TYPE_ENCODER,
-		.data.encoder = {
-			.angle = angle,
+	/* Only send message if angle is not zero and has changed */
+	if (angle.val1 != 0 || angle.val2 != 0) {
+		bool angle_changed = false;
+		if (!last_angle_valid) {
+			/* First reading, mark as valid and send */
+			angle_changed = true;
+			last_angle_valid = true;
+		} else if (angle.val1 != last_angle.val1 || angle.val2 != last_angle.val2) {
+			/* Angle has changed */
+			angle_changed = true;
 		}
-	};
 
-	(void)k_msgq_put(input_msgq(), &msg, K_NO_WAIT);
+		if (angle_changed) {
+			/* Update last angle */
+			last_angle = angle;
+			/* Send encoder message to state machine via ZBus */
+			struct statemachine_msg msg = {
+				.type = STATEMACHINE_MSG_ENCODER,
+				.data.encoder = {
+					.angle = angle,
+				}
+			};
+			(void)zbus_chan_pub(&statemachine_msg_chan, &msg, K_MSEC(100));
+		}
+	} else {
+		/* Angle is zero, reset last_angle_valid so next non-zero value will be sent */
+		last_angle_valid = false;
+	}
 	
 	if (encoder_running) {
 		k_work_schedule(&encoder_work, K_MSEC(encoder_period_ms));

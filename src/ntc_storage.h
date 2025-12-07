@@ -6,239 +6,147 @@
 #include <zephyr/kernel.h>
 #include <zephyr/device.h>
 
-/* Storage region size definitions */
-#define NTC_STORAGE_SECTOR_SIZE		4096	/* 4kB sector size */
-#define NTC_STORAGE_CONFIG_SIZE		NTC_STORAGE_SECTOR_SIZE
-#define NTC_STORAGE_CHANNEL_SIZE	NTC_STORAGE_SECTOR_SIZE
-#define NTC_STORAGE_NTC_TABLE_SIZE	NTC_STORAGE_SECTOR_SIZE
+/* Flash device definition - use macro instead of API */
+#define STORAGE_FLASH_SPI_DEVICE		DT_NODELABEL(spi1)
+#define STORAGE_FLASH_SPI_FREQ		8000000
+
+/* Storage sector size */
+#define STORAGE_SECTOR_SIZE		4096	/* 4kB sector size */
+#define STORAGE_PAGE_SIZE		256	/* Flash page size for alignment */
+
+/* File ID definitions */
+#define STORAGE_FILE_ID_PARAMETER_SETTING	0x10	/* Parameter settings file */
+#define STORAGE_FILE_ID_FIRMWARE		0xFF	/* Firmware file (for future) */
+/* NTC table file IDs: 0x00-0x09 (10 tables) */
+
+/* File type definitions */
+#define STORAGE_FILE_TYPE_NTC_TABLE		0x01
+#define STORAGE_FILE_TYPE_PARAMETER_SETTING	0x02
+#define STORAGE_FILE_TYPE_FIRMWARE		0x03
 
 /* Storage region address definitions */
-#define NTC_STORAGE_CONFIG_BASE		0x0000	/* Config region: 0x0000-0x0FFF (4kB) */
-#define NTC_STORAGE_CHANNEL_BASE	0x1000	/* Channel config region: 0x1000-0x4FFF (16kB) */
-#define NTC_STORAGE_NTC_TABLE_BASE	0x5000	/* NTC table region: 0x5000-0xEFFF (40kB) */
+#define STORAGE_NTC_TABLE_BASE		0x5000	/* NTC table region: 0x5000-0xEFFF (40kB, 10 tables) */
+#define STORAGE_PARAMETER_SETTING_BASE	0x0000	/* Parameter setting: 0x0000-0x0FFF (4kB) */
+#define STORAGE_FIRMWARE_BASE		0xF000	/* Firmware region: 0xF000-0xFFFF (4kB, for future) */
 
-/* Channel and table count */
-#define NTC_CHANNEL_COUNT		4
-#define NTC_TABLE_MAX_COUNT		10
+/* Maximum file size per sector (excluding header) */
+#define STORAGE_MAX_FILE_SIZE		(STORAGE_SECTOR_SIZE - STORAGE_PAGE_SIZE)
 
-/* Invalid table index */
-#define NTC_TABLE_INDEX_INVALID		0xFF
-
-/* NTC table parameters */
-#define NTC_MANUFACTURER_NAME_LEN	12
-#define NTC_TABLE_MAX_ENTRIES		1000	/* Maximum resistance entries per table */
-
-/* Magic numbers for data structure identification */
-#define NTC_MAGIC_SYSTEM_CONFIG		0x4E544353	/* "NTCS" in ASCII */
-#define NTC_MAGIC_CHANNEL_CONFIG	0x4E544343	/* "NTCC" in ASCII */
-#define NTC_MAGIC_NTC_TABLE		0x4E544354	/* "NTCT" in ASCII */
+/* Magic number for file header identification */
+#define STORAGE_FILE_MAGIC		0x4E544346	/* "NTCF" in ASCII */
 
 /* Return codes */
-#define NTC_STORAGE_OK			0
-#define NTC_STORAGE_ERR_INVALID		-1
-#define NTC_STORAGE_ERR_NOT_FOUND	-2
-#define NTC_STORAGE_ERR_FULL		-3
-#define NTC_STORAGE_ERR_CHECKSUM		-4
-#define NTC_STORAGE_ERR_IO		-5
-#define NTC_STORAGE_ERR_RANGE		-6
+#define STORAGE_OK			0
+#define STORAGE_ERR_INVALID		-1
+#define STORAGE_ERR_NOT_FOUND		-2
+#define STORAGE_ERR_FULL		-3
+#define STORAGE_ERR_CHECKSUM		-4
+#define STORAGE_ERR_IO			-5
+#define STORAGE_ERR_RANGE		-6
 
 /**
- * @brief System configuration structure
+ * @brief Unified file header structure
  * 
- * Total size: 4kB (4096 bytes)
- * CRC32 is calculated over all data except magic_num and crc32 fields
+ * All files stored in flash have this header structure at the beginning.
+ * Header is stored in the first page (256 bytes) for alignment.
+ * Total header size: 12 bytes (minimal), padded to 256 bytes for page alignment.
  */
-struct ntc_system_config {
-	uint32_t magic_num;		/* Magic number for structure identification */
-	uint32_t crc32;			/* CRC32 checksum of following data */
-	uint32_t reference_voltage;	/* System reference voltage in mV */
-	uint8_t backlight_brightness;	/* Backlight brightness (0-255) */
-	uint8_t reserved[4083];		/* Reserved for future use (4kB total) */
+struct storage_file_header {
+	uint32_t magic;		/* Magic number: 0x4E544346 ("NTCF" in ASCII) */
+	uint8_t file_type;	/* File type: NTC_TABLE, PARAMETER_SETTING, FIRMWARE */
+	uint8_t reserved;	/* Reserved for future use */
+	uint16_t data_length;	/* Data length (excluding header) in bytes */
+	uint32_t crc32;		/* CRC32 checksum of data (excluding header) */
+	/* Note: Header is padded to 256 bytes (STORAGE_PAGE_SIZE) for page alignment */
 } __packed;
 
 /**
- * @brief Channel configuration structure
+ * @brief Initialize storage module
  * 
- * Total size: 4kB (4096 bytes)
- * CRC32 is calculated over all data except magic_num and crc32 fields
- */
-struct ntc_channel_config {
-	uint32_t magic_num;		/* Magic number for structure identification */
-	uint32_t crc32;			/* CRC32 checksum of following data */
-	uint32_t pullup_resistor;	/* Pull-up resistor in ohms */
-	uint32_t reference_voltage;	/* Channel reference voltage in mV */
-	uint8_t ntc_table_index;	/* NTC table index (0-9, 0xFF=not selected) */
-	int16_t current_temp;		/* Current temperature in 0.1°C units */
-	uint8_t reserved[4073];		/* Reserved for future use (4kB total) */
-} __packed;
-
-/**
- * @brief NTC table structure
- * 
- * Variable size structure, maximum 4kB per table
- * Structure layout:
- * - Magic number (fixed size, at the beginning)
- * - CRC32 (fixed size)
- * - Header (fixed size)
- * - Resistance table (variable size based on data_length)
- * - Manufacturer name and part number (fixed size)
- * 
- * CRC32 is calculated over all data except magic_num and crc32 fields
- */
-struct ntc_table_header {
-	int16_t temp_min;		/* Minimum temperature in 0.1°C units */
-	uint8_t temp_step;		/* Temperature step in 0.1°C units */
-	uint16_t data_length;		/* Number of resistance entries */
-	/* Resistance table follows: uint32_t resistance_table[data_length] */
-	/* Manufacturer name and part number follow at the end */
-} __packed;
-
-/**
- * @brief NTC table metadata (for query operations)
- */
-struct ntc_table_info {
-	int16_t temp_min;		/* Minimum temperature in 0.1°C units */
-	uint8_t temp_step;		/* Temperature step in 0.1°C units */
-	uint16_t data_length;		/* Number of resistance entries */
-	char manufacturer[NTC_MANUFACTURER_NAME_LEN];	/* Manufacturer name */
-	uint32_t part_number;		/* Part number */
-};
-
-/**
- * @brief Set flash device for storage operations
- * 
- * This function sets the flash device to use for storage operations.
+ * This function initializes the flash driver and reads stored data.
  * Must be called before any other storage operations.
  * 
- * @param dev Flash device pointer
  * @return 0 on success, negative error code on failure
  */
-int ntc_storage_set_flash_device(const struct device *dev);
+int storage_init(void);
 
 /**
- * @brief Initialize NTC storage module
+ * @brief Read file data from storage
  * 
- * This function initializes the flash driver and validates stored data.
- * Note: ntc_storage_set_flash_device() must be called first.
+ * This function reads file data based on file_id.
+ * The file header is validated (magic, CRC32) before returning data.
  * 
+ * @param file_id File ID:
+ *   - 0x00-0x09: NTC table files
+ *   - 0x10: Parameter settings file
+ *   - 0xFF: Firmware file (for future)
+ * @param data Output buffer for file data (excluding header)
+ * @param max_read_length Maximum bytes to read
+ * @param actual_length Output: actual bytes read (can be NULL)
  * @return 0 on success, negative error code on failure
  */
-int ntc_storage_init(void);
+int storage_file_read(uint8_t file_id, uint8_t *data, size_t max_read_length,
+		      size_t *actual_length);
 
 /**
- * @brief Read system configuration
+ * @brief Write file data to storage
  * 
- * @param config Output buffer for system configuration
+ * This function writes file data to flash at specified offset.
+ * The file header is written at the beginning of the sector (first page, 256 bytes).
+ * Data is written starting after the header.
+ * 
+ * @param file_id File ID (0x00-0x09 for NTC tables, 0x10 for parameters, 0xFF for firmware)
+ * @param offset Offset from file start (excluding header), in bytes
+ * @param data_length Length of data to write, in bytes
+ * @param data Pointer to data to write
  * @return 0 on success, negative error code on failure
  */
-int ntc_storage_read_system_config(struct ntc_system_config *config);
+int storage_file_write(uint8_t file_id, uint32_t offset, size_t data_length,
+		       const uint8_t *data);
 
 /**
- * @brief Write system configuration
+ * @brief Update file header (CRC32 and data_length)
  * 
- * @param config System configuration to write
+ * This function updates the file header with calculated CRC32 and data_length.
+ * Should be called after file write is complete (e.g., in FILE_END handler).
+ * 
+ * @param file_id File ID
+ * @param file_size Total file size (data length, excluding header)
  * @return 0 on success, negative error code on failure
  */
-int ntc_storage_write_system_config(const struct ntc_system_config *config);
+int storage_file_update_header(uint8_t file_id, uint32_t file_size);
 
 /**
- * @brief Read channel configuration
+ * @brief Get file physical address from file_id
  * 
- * @param channel Channel number (0-3)
- * @param config Output buffer for channel configuration
- * @return 0 on success, negative error code on failure
+ * This is an internal helper function, but can be used for debugging.
+ * 
+ * @param file_id File ID
+ * @return Physical flash address, or 0xFFFFFFFF if invalid
  */
-int ntc_storage_read_channel_config(uint8_t channel,
-				    struct ntc_channel_config *config);
+uint32_t storage_file_id_to_address(uint8_t file_id);
 
 /**
- * @brief Write channel configuration
+ * @brief Validate file header and CRC32
  * 
- * @param channel Channel number (0-3)
- * @param config Channel configuration to write
- * @return 0 on success, negative error code on failure
+ * Internal function, but can be used for testing.
+ * 
+ * @param file_id File ID
+ * @return 0 if valid, negative error code on failure
  */
-int ntc_storage_write_channel_config(uint8_t channel,
-				     const struct ntc_channel_config *config);
+int storage_file_validate(uint8_t file_id);
 
 /**
- * @brief Load NTC table from binary data
+ * @brief Delete file from storage
  * 
- * This function loads an NTC table from binary data and stores it in flash.
- * It will find the first available slot or overwrite an existing table.
+ * This function erases the entire sector containing the file.
+ * Before deletion, it verifies that the file size matches the expected size.
+ * After deletion, the file will be considered as not existing.
  * 
- * @param data Pointer to binary table data
- * @param size Size of binary data in bytes
- * @param table_index Output: assigned table index (0-9)
+ * @param file_id File ID to delete
+ * @param size Expected file size (data length, excluding header). Use 0 to skip verification.
  * @return 0 on success, negative error code on failure
  */
-int ntc_storage_load_table(const uint8_t *data, size_t size,
-			   uint8_t *table_index);
-
-/**
- * @brief Read NTC table header information
- * 
- * @param table_index Table index (0-9)
- * @param info Output buffer for table information
- * @return 0 on success, negative error code on failure
- */
-int ntc_storage_get_table_info(uint8_t table_index,
-			       struct ntc_table_info *info);
-
-/**
- * @brief Get resistance value for given temperature
- * 
- * This function looks up the resistance value for a given temperature
- * using linear interpolation if necessary.
- * 
- * @param table_index Table index (0-9)
- * @param temperature Temperature in 0.1°C units
- * @param resistance Output: resistance value in ohms
- * @return 0 on success, negative error code on failure
- */
-int ntc_storage_get_resistance(uint8_t table_index, int16_t temperature,
-			       uint32_t *resistance);
-
-/**
- * @brief Get temperature range for NTC table
- * 
- * @param table_index Table index (0-9)
- * @param temp_min Output: minimum temperature in 0.1°C units
- * @param temp_max Output: maximum temperature in 0.1°C units
- * @return 0 on success, negative error code on failure
- */
-int ntc_storage_get_temp_range(uint8_t table_index, int16_t *temp_min,
-			       int16_t *temp_max);
-
-/**
- * @brief Delete NTC table
- * 
- * This function erases the specified NTC table slot.
- * 
- * @param table_index Table index to delete (0-9)
- * @return 0 on success, negative error code on failure
- */
-int ntc_storage_delete_table(uint8_t table_index);
-
-/**
- * @brief Check if NTC table slot is used
- * 
- * @param table_index Table index to check (0-9)
- * @param is_used Output: true if table exists, false otherwise
- * @return 0 on success, negative error code on failure
- */
-int ntc_storage_table_exists(uint8_t table_index, bool *is_used);
-
-/**
- * @brief List all available NTC tables
- * 
- * @param table_indices Output array for table indices
- * @param max_count Maximum number of indices to return
- * @param count Output: actual number of tables found
- * @return 0 on success, negative error code on failure
- */
-int ntc_storage_list_tables(uint8_t *table_indices, uint8_t max_count,
-			    uint8_t *count);
+int storage_file_delete(uint8_t file_id, uint32_t size);
 
 #endif /* _NTC_STORAGE_H_ */
-

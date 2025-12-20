@@ -20,7 +20,7 @@
       </select>
     </div>
     <div class="card-body p-4">
-      <div class="grid grid-cols-1 md:grid-cols-3 gap-4 mb-4">
+      <div class="space-y-4">
         <div>
           <label class="form-label">温度 (°C)</label>
           <div class="flex gap-2">
@@ -63,8 +63,6 @@
             </button>
           </div>
         </div>
-      </div>
-      <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
         <div>
           <label class="form-label">NTC 表索引</label>
           <div class="flex gap-2">
@@ -79,14 +77,6 @@
               设置
             </button>
           </div>
-        </div>
-        <div class="flex gap-2 items-end">
-          <button @click="getParam('temp')" class="btn btn-info btn-sm">
-            获取温度
-          </button>
-          <button @click="getParam('res')" class="btn btn-info btn-sm">
-            获取电阻
-          </button>
         </div>
       </div>
     </div>
@@ -206,15 +196,6 @@ const setParam = async (type) => {
   }
 };
 
-const getParam = async (type) => {
-  if (!protocol.isAvailable || !electron.isElectron) return;
-  
-  try {
-    await protocol.getParam(props.channel, type, electron);
-  } catch (error) {
-    console.error(`获取通道 ${props.channel} 参数 ${type} 失败:`, error);
-  }
-};
 </script>
 
 <style scoped>

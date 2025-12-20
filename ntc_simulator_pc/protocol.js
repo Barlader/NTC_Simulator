@@ -79,6 +79,8 @@ const PROTOCOL = {
     PARAM_TYPE_CH5_NTC_IDX: 0x1F,
     PARAM_TYPE_CH6_NTC_IDX: 0x20,
     PARAM_TYPE_CH7_NTC_IDX: 0x21,
+    // Device information
+    PARAM_TYPE_SN_CODE: 0x22,
     
     // File types
     FILE_TYPE_NTC_TABLE: 0x01,

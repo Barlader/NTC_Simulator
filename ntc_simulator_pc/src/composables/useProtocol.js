@@ -440,14 +440,16 @@ export function useProtocol(store = null, logger = null) {
   }
 
   // 刷新所有参数
-  async function refreshAllParams(electron, onLog) {
+  async function refreshAllParams(electron, onLog, channelCount = 8) {
     if (!electron || !electron.isElectron) {
       return;
     }
 
     if (onLog) onLog('刷新所有参数...');
 
-    for (let ch = 0; ch < 8; ch++) {
+    // 根据通道数刷新参数，默认8通道，兼容旧代码
+    const maxChannels = channelCount > 0 ? channelCount : 8;
+    for (let ch = 0; ch < maxChannels; ch++) {
       try {
         await getParam(ch, 'temp', electron);
         await getParam(ch, 'res', electron);
@@ -888,6 +890,23 @@ export function useProtocol(store = null, logger = null) {
     return null;
   };
 
+  // 获取ProtocolHelper（从已加载的模块）
+  const getProtocolHelper = () => {
+    if (ProtocolHelper) {
+      return ProtocolHelper;
+    }
+    // 尝试从window获取
+    if (typeof window !== 'undefined' && window.require) {
+      try {
+        const protocolModule = window.require('./protocol');
+        return protocolModule.ProtocolHelper;
+      } catch (e) {
+        console.error('无法加载协议模块:', e);
+      }
+    }
+    return null;
+  };
+
   return {
     isAvailable: true,
     channelData,
@@ -902,6 +921,7 @@ export function useProtocol(store = null, logger = null) {
     readNtcTable,
     saveParams,
     get PROTOCOL() { return getProtocol(); }, // 暴露PROTOCOL常量以便组件使用
+    get ProtocolHelper() { return getProtocolHelper(); }, // 暴露ProtocolHelper以便组件使用
   };
 }
 

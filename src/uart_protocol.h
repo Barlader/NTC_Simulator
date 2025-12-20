@@ -88,6 +88,8 @@
 #define UART_PARAM_TYPE_CH5_NTC_IDX	0x1F
 #define UART_PARAM_TYPE_CH6_NTC_IDX	0x20
 #define UART_PARAM_TYPE_CH7_NTC_IDX	0x21
+/* Device information */
+#define UART_PARAM_TYPE_SN_CODE	0x22
 
 /* File types */
 #define UART_FILE_TYPE_NTC_TABLE	0x01

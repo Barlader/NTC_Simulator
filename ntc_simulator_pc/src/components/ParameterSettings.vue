@@ -22,7 +22,7 @@
       <!-- 通道参数卡片 -->
       <div class="grid grid-cols-1 md:grid-cols-2 gap-4 mb-5">
         <ChannelCard 
-          v-for="ch in 8" 
+          v-for="ch in channelCount" 
           :key="ch"
           :channel="ch - 1"
         />
@@ -60,6 +60,24 @@
               <button @click="setSysRefVolt" class="btn btn-primary btn-sm">
                 设置
               </button>
+            </div>
+          </div>
+          <div>
+            <label class="form-label">设备序列号代码 (SNCode)</label>
+            <div class="flex gap-2">
+              <input 
+                type="text" 
+                v-model="snCodeDisplay"
+                placeholder="0x4E544304"
+                class="form-control"
+                @input="parseSnCode"
+              >
+              <button @click="setSnCode" class="btn btn-primary btn-sm">
+                设置
+              </button>
+            </div>
+            <div class="text-xs text-gray-500 mt-1">
+              格式: 0x4E544304 (NTC + 4通道) 或 0x4E544308 (NTC + 8通道)
             </div>
           </div>
         </div>
@@ -100,7 +118,7 @@
 </template>
 
 <script setup>
-import { ref, computed, onUnmounted } from 'vue';
+import { ref, computed, onMounted, onUnmounted, watch } from 'vue';
 import { useAppStore, startAutoRefresh, stopAutoRefresh } from '../stores/appStore';
 import { useProtocol } from '../composables/useProtocol';
 import { useElectron } from '../composables/useElectron';
@@ -120,7 +138,28 @@ const isConnected = computed(() => store.isConnected);
 const autoRefresh = computed(() => store.autoRefreshEnabled);
 const backlight = ref(50);
 const sysRefVolt = ref(3300);
+const snCode = ref(0);
+const snCodeDisplay = ref('0x00000000');
 const dacValues = ref({ a: 0, b: 0, c: 0, d: 0 });
+
+// 根据SNCode计算通道数（SNCode的低4位表示通道数）
+const channelCount = computed(() => {
+  if (snCode.value === 0) {
+    return 8; // 未获取到SNCode时，默认8通道
+  }
+  const channelNum = snCode.value & 0x0F; // 取低4位
+  // 验证通道数是否有效（4或8）
+  if (channelNum === 4 || channelNum === 8) {
+    return channelNum;
+  }
+  // 如果通道数无效，默认返回8
+  return 8;
+});
+
+// 同步通道数到store，供自动刷新使用
+watch(channelCount, (newVal) => {
+  store.channelCount = newVal;
+}, { immediate: true });
 
 // 日志函数
 const onLog = (message, type = 'info') => {
@@ -137,9 +176,39 @@ const refreshAll = async () => {
     return;
   }
   try {
-    await protocol.refreshAllParams(electron, onLog);
+    // 先获取SNCode，确定通道数
+    await refreshSnCode();
+    // 然后根据通道数刷新所有通道参数
+    if (channelCount.value > 0) {
+      await protocol.refreshAllParams(electron, onLog, channelCount.value);
+    } else {
+      console.warn('通道数未确定，无法刷新参数');
+    }
   } catch (error) {
     console.error('刷新所有参数失败:', error);
+  }
+};
+
+const refreshSnCode = async () => {
+  if (!isConnected.value || !protocol.isAvailable || !electron.isElectron) {
+    return;
+  }
+  try {
+    const PROTOCOL = protocol.PROTOCOL;
+    const ProtocolHelper = protocol.ProtocolHelper;
+    if (!PROTOCOL || !ProtocolHelper) {
+      return;
+    }
+    const data = Buffer.from([PROTOCOL.PARAM_TYPE_SN_CODE]);
+    const response = await protocol.sendCommand(PROTOCOL.CMD_GET_PARAM, data, 300, electron);
+    const parsed = ProtocolHelper.parseGetParamResponse(response.data);
+    if (parsed && parsed.status === PROTOCOL.STATUS_SUCCESS) {
+      snCode.value = parsed.value;
+      snCodeDisplay.value = `0x${parsed.value.toString(16).toUpperCase().padStart(8, '0')}`;
+      console.log(`SNCode获取成功: ${snCodeDisplay.value}, 通道数: ${channelCount.value}`);
+    }
+  } catch (error) {
+    console.error('刷新SNCode失败:', error);
   }
 };
 
@@ -253,6 +322,56 @@ const clearAllDac = () => {
   dacValues.value = { a: 0, b: 0, c: 0, d: 0 };
 };
 
+const parseSnCode = () => {
+  const str = snCodeDisplay.value.trim();
+  if (str.startsWith('0x') || str.startsWith('0X')) {
+    const value = parseInt(str, 16);
+    if (!isNaN(value)) {
+      snCode.value = value;
+    }
+  } else {
+    const value = parseInt(str, 10);
+    if (!isNaN(value)) {
+      snCode.value = value;
+      snCodeDisplay.value = `0x${value.toString(16).toUpperCase().padStart(8, '0')}`;
+    }
+  }
+};
+
+const setSnCode = async () => {
+  if (!isConnected.value || !protocol.isAvailable || !electron.isElectron) {
+    console.warn('设备未连接或协议不可用');
+    return;
+  }
+  
+  parseSnCode();
+  
+  if (snCode.value === 0 || isNaN(snCode.value)) {
+    console.error('SNCode值无效');
+    alert('SNCode值无效，请输入有效的十六进制或十进制数值');
+    return;
+  }
+  
+  try {
+    const PROTOCOL = protocol.PROTOCOL;
+    if (!PROTOCOL) {
+      console.error('无法获取协议常量');
+      return;
+    }
+    
+    if (protocol.setSystemParam) {
+      await protocol.setSystemParam(PROTOCOL.PARAM_TYPE_SN_CODE, snCode.value, electron);
+      console.log(`SNCode设置成功: ${snCodeDisplay.value}`);
+      alert(`SNCode设置成功: ${snCodeDisplay.value}`);
+    } else {
+      console.error('setSystemParam方法不可用');
+    }
+  } catch (error) {
+    console.error(`设置SNCode失败: ${error.message}`);
+    alert(`设置SNCode失败: ${error.message}`);
+  }
+};
+
 const saveParams = async () => {
   if (!isConnected.value) {
     alert('请先连接设备');
@@ -285,6 +404,25 @@ const saveParams = async () => {
     alert(`保存参数失败: ${error.message}`);
   }
 };
+
+// 监听连接状态，连接后立即获取SNCode
+watch(isConnected, async (newVal) => {
+  if (newVal) {
+    // 连接后先获取SNCode，确定通道数
+    await refreshSnCode();
+  } else {
+    // 断开连接时重置SNCode
+    snCode.value = 0;
+    snCodeDisplay.value = '0x00000000';
+  }
+}, { immediate: true });
+
+// 组件挂载时如果已连接，刷新SNCode
+onMounted(async () => {
+  if (isConnected.value) {
+    await refreshSnCode();
+  }
+});
 
 // 组件卸载时停止自动刷新
 onUnmounted(() => {

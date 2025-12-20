@@ -51,6 +51,8 @@ enum parameter_type {
 	PARAM_TYPE_CH5_NTC_IDX = 0x1F,
 	PARAM_TYPE_CH6_NTC_IDX = 0x20,
 	PARAM_TYPE_CH7_NTC_IDX = 0x21,
+	/* Device information */
+	PARAM_TYPE_SN_CODE = 0x22,
 	PARAM_TYPE_MAX
 };
 
@@ -64,7 +66,7 @@ struct parameter_info {
 /**
  * @brief Get parameter value by type code
  *
- * @param code Parameter type code (0x00-0x21)
+ * @param code Parameter type code (0x00-0x22)
  * @return Parameter value, 0 if not found
  */
 int32_t parameter_get_value(uint8_t code);
@@ -72,7 +74,7 @@ int32_t parameter_get_value(uint8_t code);
 /**
  * @brief Set parameter value by type code
  *
- * @param code Parameter type code (0x00-0x21)
+ * @param code Parameter type code (0x00-0x22)
  * @param value Parameter value to set
  * @return 0 on success, -1 on error
  */

@@ -14,6 +14,8 @@ const state = reactive({
   electronInstance: null,
   // DEBUG信息显示控制
   showDebug: false,
+  // 设备通道数（根据SNCode确定）
+  channelCount: 0,
 });
 
 // 初始化通道数据
@@ -41,7 +43,9 @@ export function startAutoRefresh(protocol, electron, onLog) {
     }
     
     try {
-      await protocol.refreshAllParams(electron, onLog);
+      // 根据store中的通道数刷新参数，如果未设置则使用默认值8（兼容旧代码）
+      const channelCount = state.channelCount > 0 ? state.channelCount : 8;
+      await protocol.refreshAllParams(electron, onLog, channelCount);
     } catch (error) {
       if (onLog) {
         onLog(`自动刷新失败: ${error.message}`, 'error');

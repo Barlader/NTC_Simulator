@@ -9,9 +9,9 @@
 /**
  * @brief Parameter value storage table
  *
- * This table stores parameter values for all parameter types (0x00-0x21).
+ * This table stores parameter values for all parameter types (0x00-0x22).
  * Array index directly corresponds to parameter type code (enum value).
- * Total 34 parameters: 0x00-0x21
+ * Total 35 parameters: 0x00-0x22
  */
 static struct parameter_info param_table[PARAM_TYPE_MAX] = {
 	/* Temperature parameters (0x00-0x07) - indices 0-7 */
@@ -53,6 +53,16 @@ static struct parameter_info param_table[PARAM_TYPE_MAX] = {
 	[PARAM_TYPE_CH5_NTC_IDX] = { 0 },
 	[PARAM_TYPE_CH6_NTC_IDX] = { 0 },
 	[PARAM_TYPE_CH7_NTC_IDX] = { 0 },
+	/* Device information (0x22) - index 34 */
+	/* SNCode default: 0x4E544304
+	 * Encoding format (32-bit):
+	 * - Bits 31-16 (0x4E54): "NT" in ASCII (device name prefix)
+	 * - Bits 15-8 (0x43): "C" in ASCII (device name suffix)
+	 * - Bits 7-0 (0x04): Channel count (4 channels)
+	 * For 8-channel device, use 0x4E544308
+	 * Example: 0x4E544304 = "NTC" + 4 channels
+	 */
+	[PARAM_TYPE_SN_CODE] = { 0x4E544304 },
 };
 
 /**

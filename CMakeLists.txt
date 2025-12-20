@@ -18,6 +18,7 @@ target_sources(app PRIVATE
     src/parameter.c
     src/uart_protocol.c
     src/ntc_storage.c
+    src/ntc_table_manager.c
     component/MultiButton/multi_button.c
 )
 target_include_directories(app PRIVATE

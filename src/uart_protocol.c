@@ -8,6 +8,7 @@
 #include "mcp4728_zbus.h"
 #include "statemachine_zbus.h"
 #include "ntc_storage.h"
+#include "ntc_table_manager.h"
 
 #include <string.h>
 #include <zephyr/kernel.h>
@@ -26,6 +27,7 @@ static const struct device *uart_dev = NULL;
 
 static struct ring_buf uart_rx_ringbuf;
 static uint8_t uart_rx_ringbuf_data[UART_RX_RINGBUF_SIZE];
+
 
 /* Protocol context */
 static struct uart_protocol_context g_protocol_ctx;
@@ -244,6 +246,75 @@ static bool validate_frame_checksum(const struct uart_frame *frame)
 typedef int (*cmd_handler_t)(const uint8_t *data, uint8_t len, uint8_t *resp_data, uint8_t *resp_len);
 
 /**
+ * @brief Save parameters to storage
+ *
+ * Write all parameters to flash storage and update header with CRC32.
+ *
+ * @return 0 on success, negative error code on failure
+ */
+static int save_parameters_to_storage(void)
+{
+	int ret;
+	uint32_t crc32;
+	size_t param_size = PARAM_TYPE_MAX * sizeof(int32_t);
+	int32_t *param_array = parameter_get_array();
+	/* Debug: Print first few parameter values before saving */
+	printk("Debug: Saving params - First 4: %d, %d, %d, %d\r\n",
+	       param_array[0], param_array[1], param_array[2], param_array[3]);
+	/* Delete existing file to erase sector before writing */
+	ret = storage_file_delete(STORAGE_FILE_ID_PARAMETER_SETTING, 0);
+	if (ret != 0 && ret != STORAGE_ERR_NOT_FOUND) {
+		printk("Warning: Failed to delete existing parameter file, ret=%d\r\n", ret);
+		/* Continue anyway, write may still work */
+	}
+	/* Write parameter data to storage */
+	ret = storage_file_write(STORAGE_FILE_ID_PARAMETER_SETTING, 0,
+				 param_size, (const uint8_t *)param_array);
+	if (ret != 0) {
+		printk("Failed to write parameters to storage, ret=%d\r\n", ret);
+		return ret;
+	}
+	/* Calculate CRC32 */
+	crc32 = storage_calculate_crc32((const uint8_t *)param_array, param_size);
+	/* Update file header with CRC32 and data length */
+	ret = storage_file_update_header(STORAGE_FILE_ID_PARAMETER_SETTING,
+					 param_size, crc32);
+	if (ret != 0) {
+		printk("Failed to update parameter file header, ret=%d\r\n", ret);
+		return ret;
+	}
+	printk("Parameters saved to storage: %u bytes, CRC32=0x%08X\r\n",
+	       (unsigned int)param_size, crc32);
+	return 0;
+}
+
+/**
+ * @brief Handle SAVE_PARAM command (0x0A)
+ *
+ * Save all parameters to flash storage.
+ * No data required.
+ */
+static int handle_save_param(const uint8_t *data, uint8_t len, uint8_t *resp_data, uint8_t *resp_len)
+{
+	ARG_UNUSED(data);
+	if (len != 0) {
+		resp_data[0] = UART_STATUS_PARAM_ERROR;
+		*resp_len = 1;
+		return -1;
+	}
+	/* Save parameters to storage */
+	int ret = save_parameters_to_storage();
+	if (ret != 0) {
+		resp_data[0] = UART_STATUS_WRITE_FAIL;
+		*resp_len = 1;
+		return -1;
+	}
+	resp_data[0] = UART_STATUS_SUCCESS;
+	*resp_len = 1;
+	return 0;
+}
+
+/**
  * @brief Handle SET_PARAM command (0x01)
  *
  * Data format: param_type(1) + value(4) = 5 bytes
@@ -288,7 +359,7 @@ static int handle_set_param(const uint8_t *data, uint8_t len, uint8_t *resp_data
 		*resp_len = 2;
 		return -1;
 	}
-	
+	/* Parameters can be saved manually using SAVE_PARAM command (0x0A) */
 	/* Publish update message to ZBus if parameter affects DAC output */
 	if (param_type <= PARAM_TYPE_CH7_REF_VOLT) {
 		/* Temperature, resistance, or reference voltage changed */
@@ -393,6 +464,7 @@ static int handle_file_start(const uint8_t *data, uint8_t len, uint8_t *resp_dat
 	/* TODO: Check available storage space */
 	/* TODO: Initialize storage for file transfer */
 	g_protocol_ctx.file_transfer.in_progress = true;
+	g_protocol_ctx.file_transfer.is_upload = false;
 	g_protocol_ctx.file_transfer.file_type = file_type;
 	g_protocol_ctx.file_transfer.file_id = file_id;
 	g_protocol_ctx.file_transfer.file_size = file_size;
@@ -547,6 +619,8 @@ static int handle_file_end(const uint8_t *data, uint8_t len, uint8_t *resp_data,
 		} else {
 			printk("UART: NTC table saved successfully, file_id=%d, size=%d, crc32=0x%08X\r\n",
 			       file_id, file_size, final_crc32);
+			/* Reload NTC table for all channels using this table */
+			ntc_table_reload_by_table_id(file_id);
 		}
 	} else if (g_protocol_ctx.file_transfer.file_type == UART_FILE_TYPE_FIRMWARE) {
 		/* TODO: Finalize firmware storage (validate, prepare for update, etc.) */
@@ -614,6 +688,180 @@ static int handle_set_dac_raw_voltage(const uint8_t *data, uint8_t len, uint8_t 
 }
 
 /**
+ * @brief Handle GET_NTC_TABLE_START command (0x07)
+ *
+ * Data format: file_id(1) = 1 byte
+ * - file_id: NTC table ID (0-9)
+ *
+ * Response format: status(1) + file_id(1) + file_size(4) = 6 bytes
+ */
+static int handle_get_ntc_table_start(const uint8_t *data, uint8_t len, uint8_t *resp_data, uint8_t *resp_len)
+{
+	if (len < 1) {
+		resp_data[0] = UART_STATUS_PARAM_ERROR;
+		resp_data[1] = 0xFF;
+		uint32_t zero = 0;
+		memcpy(&resp_data[2], &zero, 4);
+		*resp_len = 6;
+		return -1;
+	}
+	uint8_t file_id = data[0];
+	if (file_id >= NTC_TABLE_MAX_COUNT) {
+		resp_data[0] = UART_STATUS_FILE_ID_INVALID;
+		resp_data[1] = file_id;
+		uint32_t zero = 0;
+		memcpy(&resp_data[2], &zero, 4);
+		*resp_len = 6;
+		return -1;
+	}
+	/* Try to get NTC table from RAM first (check if any channel is using it) */
+	struct storage_file_header header;
+	int ret = storage_file_read_header(file_id, &header);
+	if (ret != 0 || header.magic != STORAGE_FILE_MAGIC) {
+		resp_data[0] = UART_STATUS_FILE_ID_INVALID;
+		resp_data[1] = file_id;
+		uint32_t zero = 0;
+		memcpy(&resp_data[2], &zero, 4);
+		*resp_len = 6;
+		return -1;
+	}
+	/* Initialize read transfer context */
+	g_protocol_ctx.file_transfer.in_progress = true;
+	g_protocol_ctx.file_transfer.is_upload = true;
+	g_protocol_ctx.file_transfer.file_type = UART_FILE_TYPE_NTC_TABLE;
+	g_protocol_ctx.file_transfer.file_id = file_id;
+	g_protocol_ctx.file_transfer.file_size = header.data_length;
+	g_protocol_ctx.file_transfer.received_size = 0;
+	resp_data[0] = UART_STATUS_SUCCESS;
+	resp_data[1] = file_id;
+	/* Convert uint16_t data_length to uint32_t for transmission */
+	uint32_t file_size_32 = (uint32_t)header.data_length;
+	memcpy(&resp_data[2], &file_size_32, 4);
+	*resp_len = 6;
+	printk("UART: GET_NTC_TABLE_START - file_id=%d, file_size=%u (0x%04X), resp_len=%d\r\n",
+	       file_id, header.data_length, header.data_length, *resp_len);
+	/* Publish FILE_READ_START message to state machine */
+	struct statemachine_msg sm_msg = {
+		.type = STATEMACHINE_MSG_FILE_READ_START,
+		.data.file_start.file_type = UART_FILE_TYPE_NTC_TABLE,
+		.data.file_start.file_id = file_id,
+		.data.file_start.file_size = header.data_length,
+	};
+	zbus_chan_pub(&statemachine_msg_chan, &sm_msg, K_MSEC(100));
+	return 0;
+}
+
+/**
+ * @brief Handle GET_NTC_TABLE_DATA command (0x08)
+ *
+ * Data format: offset(4) + length(1) = 5 bytes
+ * - offset: Offset from file start (excluding header), in bytes
+ * - length: Number of bytes to read (max 200 to fit in response)
+ *
+ * Response format: status(1) + file_id(1) + offset(4) + data_length(1) + data(N) = 7+N bytes
+ * Note: Reuses g_resp_data buffer to avoid stack allocation
+ */
+static int handle_get_ntc_table_data(const uint8_t *data, uint8_t len, uint8_t *resp_data, uint8_t *resp_len)
+{
+	if (len < 5) {
+		resp_data[0] = UART_STATUS_PARAM_ERROR;
+		*resp_len = 1;
+		return -1;
+	}
+	if (!g_protocol_ctx.file_transfer.in_progress ||
+	    !g_protocol_ctx.file_transfer.is_upload ||
+	    g_protocol_ctx.file_transfer.file_type != UART_FILE_TYPE_NTC_TABLE) {
+		resp_data[0] = UART_STATUS_PARAM_ERROR;
+		*resp_len = 1;
+		return -1;
+	}
+	uint32_t offset;
+	uint8_t request_length;
+	memcpy(&offset, &data[0], 4);
+	request_length = data[4];
+	/* Limit request length to fit in response (max 200 bytes to leave room for header) */
+	if (request_length > 200) {
+		request_length = 200;
+	}
+	/* Check offset range */
+	if (offset >= g_protocol_ctx.file_transfer.file_size) {
+		resp_data[0] = UART_STATUS_OFFSET_ERROR;
+		memcpy(&resp_data[1], &offset, 4);
+		*resp_len = 5;
+		return -1;
+	}
+	/* Calculate actual read length */
+	uint8_t actual_length = request_length;
+	if (offset + actual_length > g_protocol_ctx.file_transfer.file_size) {
+		actual_length = g_protocol_ctx.file_transfer.file_size - offset;
+	}
+	/* Try to read from RAM first (check if any channel has this table loaded) */
+	uint8_t file_id = g_protocol_ctx.file_transfer.file_id;
+	const uint8_t *ntc_data = NULL;
+	for (uint8_t ch = 0; ch < NTC_CHANNEL_COUNT; ch++) {
+		if (ntc_table_get_loaded_index(ch) == file_id) {
+			ntc_data = ntc_table_get_data(ch);
+			if (ntc_data != NULL) {
+				break;
+			}
+		}
+	}
+	/* Build response header first */
+	resp_data[0] = UART_STATUS_SUCCESS;
+	resp_data[1] = file_id;
+	memcpy(&resp_data[2], &offset, 4);
+	resp_data[6] = actual_length;
+	/* Copy data directly to response buffer (reuse g_resp_data) */
+	if (ntc_data != NULL) {
+		/* Data from RAM, copy from channel buffer */
+		memcpy(&resp_data[7], &ntc_data[offset], actual_length);
+	} else {
+		/* Data from Flash, read directly into response buffer */
+		int ret = storage_file_read_data(file_id, &resp_data[7], actual_length);
+		if (ret != 0) {
+			resp_data[0] = UART_STATUS_WRITE_FAIL;
+			memcpy(&resp_data[1], &offset, 4);
+			*resp_len = 5;
+			return -1;
+		}
+	}
+	*resp_len = 7 + actual_length;
+	return 0;
+}
+
+/**
+ * @brief Handle GET_NTC_TABLE_END command (0x09)
+ *
+ * Data format: (empty)
+ *
+ * Response format: status(1) + file_id(1) = 2 bytes
+ */
+static int handle_get_ntc_table_end(const uint8_t *data, uint8_t len, uint8_t *resp_data, uint8_t *resp_len)
+{
+	ARG_UNUSED(data);
+	ARG_UNUSED(len);
+	if (!g_protocol_ctx.file_transfer.in_progress ||
+	    !g_protocol_ctx.file_transfer.is_upload ||
+	    g_protocol_ctx.file_transfer.file_type != UART_FILE_TYPE_NTC_TABLE) {
+		resp_data[0] = UART_STATUS_PARAM_ERROR;
+		resp_data[1] = 0xFF;
+		*resp_len = 2;
+		return -1;
+	}
+	uint8_t file_id = g_protocol_ctx.file_transfer.file_id;
+	g_protocol_ctx.file_transfer.in_progress = false;
+	resp_data[0] = UART_STATUS_SUCCESS;
+	resp_data[1] = file_id;
+	*resp_len = 2;
+	/* Publish FILE_READ_END message to state machine */
+	struct statemachine_msg sm_msg = {
+		.type = STATEMACHINE_MSG_FILE_READ_END,
+	};
+	zbus_chan_pub(&statemachine_msg_chan, &sm_msg, K_MSEC(100));
+	return 0;
+}
+
+/**
  * @brief Command handler table
  */
 static const struct {
@@ -626,6 +874,10 @@ static const struct {
 	{ UART_CMD_FILE_DATA, handle_file_data },
 	{ UART_CMD_FILE_END, handle_file_end },
 	{ UART_CMD_SET_DAC_RAW_VOLTAGE, handle_set_dac_raw_voltage },
+	{ UART_CMD_GET_NTC_TABLE_START, handle_get_ntc_table_start },
+	{ UART_CMD_GET_NTC_TABLE_DATA, handle_get_ntc_table_data },
+	{ UART_CMD_GET_NTC_TABLE_END, handle_get_ntc_table_end },
+	{ UART_CMD_SAVE_PARAM, handle_save_param },
 };
 
 /**
@@ -645,7 +897,7 @@ static void process_complete_frame(struct uart_frame *frame)
 			ret = cmd_table[i].handler(frame->data, frame->data_len, g_resp_data, &resp_len);
 			if (ret == 0 && resp_len > 0) {
 				uint8_t resp_cmd = frame->cmd | 0x80;
-				// printk("UART: Sending response cmd=0x%02X, len=%d\r\n", resp_cmd, resp_len);
+				printk("UART: Sending response cmd=0x%02X, data_len=%d\r\n", resp_cmd, resp_len);
 				uart_protocol_send_response(resp_cmd, g_resp_data, resp_len);
 				/* Yield CPU after sending response to allow higher priority threads */
 				k_yield();

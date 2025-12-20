@@ -120,10 +120,73 @@ ipcMain.handle('open-port', async (event, { port, baudRate }) => {
                     protocolParser.onFrameReceived = (frame) => {
                         // Convert Buffer to Array for IPC serialization
                         // Buffer objects need to be converted for IPC transmission
+                        // Add safety check to prevent "Array buffer allocation failed" errors
+                        console.log(`[Protocol] Frame received: CMD=0x${frame.cmd.toString(16).padStart(2, '0')}, dataLen=${frame.dataLen}, data.length=${frame.data ? frame.data.length : 'N/A'}`);
+                        
+                        let dataArray;
+                        try {
+                            // Check if data exists and get its length
+                            const dataLength = frame.data ? (Buffer.isBuffer(frame.data) ? frame.data.length : (Array.isArray(frame.data) ? frame.data.length : 0)) : 0;
+                            
+                            // Check if data size is reasonable (max 1MB to prevent memory issues)
+                            const MAX_FRAME_DATA_SIZE = 1024 * 1024; // 1MB
+                            if (dataLength > MAX_FRAME_DATA_SIZE) {
+                                console.error(`[Protocol] Frame data too large: ${dataLength} bytes, max: ${MAX_FRAME_DATA_SIZE} bytes, CMD=0x${frame.cmd.toString(16).padStart(2, '0')}`);
+                                // Send error frame instead
+                                const errorFrame = {
+                                    cmd: frame.cmd,
+                                    dataLen: 0,
+                                    data: [],
+                                    checksum: 0
+                                };
+                                mainWindow.webContents.send('serial-data', errorFrame);
+                                return;
+                            }
+                            
+                            // Convert Buffer to Array safely
+                            if (Buffer.isBuffer(frame.data)) {
+                                console.log(`[Protocol] Converting Buffer to Array, size: ${frame.data.length}`);
+                                // For small buffers, use Array.from directly
+                                // For larger buffers, convert in chunks to avoid memory issues
+                                if (frame.data.length <= 10240) { // 10KB threshold
+                                    dataArray = Array.from(frame.data);
+                                } else {
+                                    // Convert in chunks for large buffers
+                                    console.log(`[Protocol] Large buffer detected, converting in chunks...`);
+                                    dataArray = [];
+                                    const chunkSize = 1024;
+                                    for (let i = 0; i < frame.data.length; i += chunkSize) {
+                                        const chunk = frame.data.slice(i, Math.min(i + chunkSize, frame.data.length));
+                                        dataArray.push(...Array.from(chunk));
+                                    }
+                                }
+                            } else if (Array.isArray(frame.data)) {
+                                dataArray = frame.data;
+                            } else {
+                                // Try to convert
+                                const tempBuffer = Buffer.from(frame.data);
+                                dataArray = Array.from(tempBuffer);
+                            }
+                            
+                            console.log(`[Protocol] Conversion successful, array length: ${dataArray.length}`);
+                        } catch (error) {
+                            console.error(`[Protocol] Error converting frame data to array: ${error.message}, CMD=0x${frame.cmd.toString(16).padStart(2, '0')}, dataLen=${frame.dataLen}`);
+                            console.error(`[Protocol] Error stack:`, error.stack);
+                            // Send error frame
+                            const errorFrame = {
+                                cmd: frame.cmd,
+                                dataLen: 0,
+                                data: [],
+                                checksum: 0
+                            };
+                            mainWindow.webContents.send('serial-data', errorFrame);
+                            return;
+                        }
+                        
                         const serializableFrame = {
                             cmd: frame.cmd,
                             dataLen: frame.dataLen,
-                            data: Array.from(frame.data), // Convert Buffer to Array for IPC
+                            data: dataArray,
                             checksum: frame.checksum
                         };
                         // Send frame to renderer process
@@ -237,11 +300,13 @@ ipcMain.handle('send-data', async (event, data) => {
  */
 ipcMain.handle('save-csv', async (event, { content, filename }) => {
     try {
-        const dataDir = path.join(process.cwd(), 'data');
+        // Use relative path: data/ directory relative to the application directory
+        // __dirname points to the directory where main.js is located (ntc_simulator_pc)
+        const dataDir = path.join(__dirname, 'data');
         
         // Ensure data directory exists
         if (!fs.existsSync(dataDir)) {
-            fs.mkdirSync(dataDir);
+            fs.mkdirSync(dataDir, { recursive: true });
         }
 
         const filePath = path.join(dataDir, filename);
@@ -285,6 +350,50 @@ ipcMain.handle('write-file', async (event, { filePath, data }) => {
         return { success: true };
     } catch (error) {
         console.error('Error writing file:', error);
+        return { success: false, error: error.message };
+    }
+});
+
+/**
+ * Save binary file
+ */
+ipcMain.handle('save-binary', async (event, { data, filename }) => {
+    try {
+        // Use relative path: data/ directory relative to the application directory
+        // __dirname points to the directory where main.js is located (ntc_simulator_pc)
+        const dataDir = path.join(__dirname, 'data');
+        if (!fs.existsSync(dataDir)) {
+            fs.mkdirSync(dataDir, { recursive: true });
+        }
+        
+        const filePath = path.join(dataDir, filename);
+        
+        // Handle different data types:
+        // - Buffer object (from toJSON()): {type: 'Buffer', data: [...]}
+        // - Uint8Array
+        // - Array
+        // - Buffer (direct)
+        let buffer;
+        if (data && typeof data === 'object' && data.type === 'Buffer' && Array.isArray(data.data)) {
+            // Reconstruct Buffer from JSON format {type: 'Buffer', data: [...]}
+            buffer = Buffer.from(data.data);
+        } else if (Buffer.isBuffer(data)) {
+            buffer = data;
+        } else if (data instanceof Uint8Array) {
+            buffer = Buffer.from(data);
+        } else if (Array.isArray(data)) {
+            buffer = Buffer.from(data);
+        } else {
+            // Try to convert to Buffer
+            buffer = Buffer.from(data);
+        }
+        
+        await fs.promises.writeFile(filePath, buffer);
+        
+        console.log(`Binary file saved to: ${filePath}`);
+        return { success: true, filePath };
+    } catch (error) {
+        console.error('Error saving binary file:', error);
         return { success: false, error: error.message };
     }
 });

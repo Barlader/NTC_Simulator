@@ -31,6 +31,10 @@
 #define UART_CMD_FILE_DATA		0x04
 #define UART_CMD_FILE_END		0x05
 #define UART_CMD_SET_DAC_RAW_VOLTAGE	0x06
+#define UART_CMD_GET_NTC_TABLE_START	0x07
+#define UART_CMD_GET_NTC_TABLE_DATA	0x08
+#define UART_CMD_GET_NTC_TABLE_END	0x09
+#define UART_CMD_SAVE_PARAM		0x0A
 
 /* Command codes: Response from device to host */
 #define UART_CMD_RESP_SET_PARAM		0x81
@@ -39,6 +43,10 @@
 #define UART_CMD_RESP_FILE_DATA		0x84
 #define UART_CMD_RESP_FILE_END		0x85
 #define UART_CMD_RESP_SET_DAC_RAW_VOLTAGE	0x86
+#define UART_CMD_RESP_GET_NTC_TABLE_START	0x87
+#define UART_CMD_RESP_GET_NTC_TABLE_DATA	0x88
+#define UART_CMD_RESP_GET_NTC_TABLE_END	0x89
+#define UART_CMD_RESP_SAVE_PARAM		0x8A
 
 /* Parameter types */
 /* Temperature (0x00-0x07) */
@@ -140,11 +148,12 @@ struct uart_frame {
  */
 struct uart_file_transfer {
 	bool in_progress;
+	bool is_upload;		/* true = upload (read), false = download (write) */
 	uint8_t file_type;
 	uint8_t file_id;
 	uint32_t file_size;
-	uint32_t received_size;
-	uint32_t crc32;		/* CRC32 checksum calculated during data reception */
+	uint32_t received_size;	/* For download: received bytes; For upload: sent bytes */
+	uint32_t crc32;		/* CRC32 checksum (for download only) */
 };
 
 /**

@@ -5,6 +5,9 @@
     </div>
     <div v-else>
       <div class="text-right mb-3">
+        <button @click="saveParams" class="btn btn-danger btn-sm mr-2">
+          保存参数
+        </button>
         <button @click="refreshAll" class="btn btn-primary btn-sm mr-2">
           手动刷新所有参数
         </button>
@@ -248,6 +251,39 @@ const setDacRawVoltage = async () => {
 
 const clearAllDac = () => {
   dacValues.value = { a: 0, b: 0, c: 0, d: 0 };
+};
+
+const saveParams = async () => {
+  if (!isConnected.value) {
+    alert('请先连接设备');
+    return;
+  }
+  
+  if (!protocol.isAvailable) {
+    alert('协议模块未加载，请检查应用配置');
+    console.error('协议模块不可用');
+    return;
+  }
+  
+  if (!electron.isElectron) {
+    alert('当前环境不支持串口通信');
+    return;
+  }
+  
+  if (!protocol.saveParams) {
+    alert('保存参数功能不可用，请检查协议版本');
+    console.error('saveParams方法不存在');
+    return;
+  }
+  
+  try {
+    await protocol.saveParams(electron);
+    console.log('参数保存成功');
+    alert('参数已成功保存到Flash存储');
+  } catch (error) {
+    console.error(`保存参数失败: ${error.message}`);
+    alert(`保存参数失败: ${error.message}`);
+  }
 };
 
 // 组件卸载时停止自动刷新

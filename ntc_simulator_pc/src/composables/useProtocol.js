@@ -47,6 +47,7 @@ export function useProtocol(store = null, logger = null) {
       setParam: async () => {},
       refreshAllParams: async () => {},
       handleSerialData: () => {},
+      saveParams: async () => {},
     };
   }
 
@@ -193,7 +194,19 @@ export function useProtocol(store = null, logger = null) {
       checksum: frame.checksum
     };
 
-    logDebug(`收到响应: CMD=0x${frame.cmd.toString(16).padStart(2, '0')}, 数据长度=${frame.dataLen}`);
+    // 对于 0x87 响应，显示详细数据
+    if (frame.cmd === 0x87) {
+      const dataHex = Array.from(dataBuffer).map(b => `0x${b.toString(16).padStart(2, '0')}`).join(' ');
+      logDebug(`收到 GET_NTC_TABLE_START 响应: CMD=0x87, dataLen=${frame.dataLen}, data.length=${dataBuffer.length}, data=[${dataHex}]`);
+      if (dataBuffer.length >= 6) {
+        const status = dataBuffer[0];
+        const fileId = dataBuffer[1];
+        const fileSize = dataBuffer.readUInt32LE(2);
+        logDebug(`解析: status=0x${status.toString(16).padStart(2, '0')}, fileId=${fileId}, fileSize=${fileSize} (0x${fileSize.toString(16)})`);
+      }
+    } else {
+      logDebug(`收到响应: CMD=0x${frame.cmd.toString(16).padStart(2, '0')}, 数据长度=${frame.dataLen}`);
+    }
 
     // 查找匹配的待处理请求
     let responseParamType = null;
@@ -256,6 +269,33 @@ export function useProtocol(store = null, logger = null) {
       case PROTOCOL.RESP_FILE_END:
         // File transfer responses are handled in transferFile function
         break;
+      case PROTOCOL.RESP_GET_NTC_TABLE_START:
+      case PROTOCOL.RESP_GET_NTC_TABLE_DATA:
+      case PROTOCOL.RESP_GET_NTC_TABLE_END:
+        // NTC table read responses are handled in readNtcTable function
+        break;
+      case PROTOCOL.RESP_SAVE_PARAM:
+        handleSaveParamResponse(normalizedFrame);
+        break;
+    }
+  }
+  
+  // 处理 SAVE_PARAM 响应
+  function handleSaveParamResponse(frame) {
+    const parsed = ProtocolHelper.parseSaveParamResponse(frame.data);
+    if (!parsed) {
+      logDebug(`解析 SAVE_PARAM 响应失败`);
+      return;
+    }
+    
+    if (parsed.status === PROTOCOL.STATUS_SUCCESS) {
+      logInfo('参数保存成功');
+    } else {
+      const statusMessages = {
+        [PROTOCOL.STATUS_WRITE_FAIL]: '写入失败',
+        [PROTOCOL.STATUS_PARAM_ERROR]: '参数错误'
+      };
+      logError(`参数保存失败: ${statusMessages[parsed.status] || `状态码 0x${parsed.status.toString(16).padStart(2, '0')}`}`);
     }
   }
 
@@ -435,6 +475,33 @@ export function useProtocol(store = null, logger = null) {
     await new Promise(resolve => setTimeout(resolve, requestDelay));
   }
 
+  // 保存参数到Flash存储
+  async function saveParams(electron) {
+    if (!electron || !electron.isElectron) {
+      throw new Error('设备未连接');
+    }
+
+    // SAVE_PARAM命令不需要数据
+    const data = Buffer.alloc(0);
+    const response = await sendCommandWithRetry(PROTOCOL.CMD_SAVE_PARAM, data, 1000, 3, electron);
+    
+    // 解析响应
+    const parsed = ProtocolHelper.parseSaveParamResponse(response.data);
+    if (!parsed) {
+      throw new Error('保存参数响应格式错误');
+    }
+    
+    if (parsed.status !== PROTOCOL.STATUS_SUCCESS) {
+      const statusMessages = {
+        [PROTOCOL.STATUS_WRITE_FAIL]: '写入失败',
+        [PROTOCOL.STATUS_PARAM_ERROR]: '参数错误'
+      };
+      throw new Error(statusMessages[parsed.status] || `保存失败: 状态码 0x${parsed.status.toString(16).padStart(2, '0')}`);
+    }
+    
+    return true;
+  }
+
   // 设置DAC原始电压（所有4个通道）
   async function setDacRawVoltage(va, vb, vc, vd, electron) {
     if (!electron || !electron.isElectron) {
@@ -602,6 +669,208 @@ export function useProtocol(store = null, logger = null) {
     }
   }
 
+  // Read NTC table from device
+  // fileId: 0-9 for NTC table
+  // onProgress: callback function (progress: number, status: string) => void
+  async function readNtcTable(fileId, electron, onProgress) {
+    if (!electron || !electron.isElectron) {
+      throw new Error('设备未连接');
+    }
+
+    if (fileId < 0 || fileId > 9) {
+      throw new Error('NTC 表 ID 必须在 0-9 范围内');
+    }
+
+    const MAX_DATA_SIZE = 200; // Maximum data size per GET_NTC_TABLE_DATA command
+    let offset = 0;
+    let fileSize = 0;
+    let fileData = null;
+    let cancelled = false;
+
+    // Set cancellation flag
+    const cancelRead = () => {
+      cancelled = true;
+    };
+
+    try {
+      // Step 1: Send GET_NTC_TABLE_START command
+      if (onProgress) onProgress(0, '发送读取开始命令...');
+      
+      const startData = Buffer.from([fileId]);
+      logDebug(`发送 GET_NTC_TABLE_START 命令: fileId=${fileId}`);
+      const startResponse = await sendCommandWithRetry(PROTOCOL.CMD_GET_NTC_TABLE_START, startData, 1000, 8, electron);
+      
+      logDebug(`收到 GET_NTC_TABLE_START 响应: CMD=0x${startResponse.cmd?.toString(16).padStart(2, '0') || 'N/A'}, dataLen=${startResponse.dataLen}, data.length=${startResponse.data?.length || 'N/A'}`);
+      
+      // Parse GET_NTC_TABLE_START response: [status(1), fileId(1), fileSize(4)]
+      if (startResponse.data.length < 6) {
+        logError(`响应数据长度不足: 期望>=6字节, 实际=${startResponse.data.length}字节`);
+        throw new Error(`读取开始响应格式错误: 数据长度=${startResponse.data.length}, 期望>=6`);
+      }
+
+      const startStatus = startResponse.data[0];
+      if (startStatus !== PROTOCOL.STATUS_SUCCESS) {
+        const statusMessages = {
+          [PROTOCOL.STATUS_PARAM_ERROR]: '参数错误',
+          [PROTOCOL.STATUS_FILE_ID_INVALID]: '文件ID无效'
+        };
+        throw new Error(statusMessages[startStatus] || `读取开始失败: 状态码 0x${startStatus.toString(16).padStart(2, '0')}`);
+      }
+
+      const receivedFileId = startResponse.data[1];
+      if (receivedFileId !== fileId) {
+        throw new Error(`文件ID不匹配: 期望 ${fileId}, 收到 ${receivedFileId}`);
+      }
+
+      // 显示原始字节数据用于调试
+      const rawBytes = [];
+      for (let i = 0; i < Math.min(startResponse.data.length, 10); i++) {
+        rawBytes.push(`0x${startResponse.data[i].toString(16).padStart(2, '0')}`);
+      }
+      logDebug(`响应原始数据 (前10字节): [${rawBytes.join(', ')}]`);
+      
+      // 读取文件大小（小端序，从索引2开始）
+      const fileSizeBytes = startResponse.data.slice(2, 6);
+      logDebug(`文件大小字节 (索引2-5): [${Array.from(fileSizeBytes).map(b => `0x${b.toString(16).padStart(2, '0')}`).join(', ')}]`);
+      
+      fileSize = startResponse.data.readUInt32LE(2);
+      logDebug(`读取到的文件大小: ${fileSize} 字节 (0x${fileSize.toString(16).padStart(8, '0')})`);
+      
+      // 也尝试大端序读取，看看是否有字节序问题
+      const fileSizeBE = startResponse.data.readUInt32BE(2);
+      logDebug(`文件大小 (大端序): ${fileSizeBE} 字节 (0x${fileSizeBE.toString(16).padStart(8, '0')})`);
+      
+      if (fileSize === 0) {
+        throw new Error('文件大小为0');
+      }
+
+      // 验证文件大小是否合理（最大 10MB，防止异常值导致内存分配失败）
+      const MAX_FILE_SIZE = 10 * 1024 * 1024; // 10MB
+      if (fileSize > MAX_FILE_SIZE) {
+        logError(`文件大小异常: ${fileSize} 字节 (0x${fileSize.toString(16)}), 超过最大限制 ${MAX_FILE_SIZE} 字节`);
+        logError(`原始字节: [${Array.from(fileSizeBytes).map(b => `0x${b.toString(16).padStart(2, '0')}`).join(', ')}]`);
+        // 检查是否可能是字节序问题
+        if (fileSizeBE > 0 && fileSizeBE < MAX_FILE_SIZE) {
+          logError(`注意: 如果使用大端序读取，文件大小为 ${fileSizeBE} 字节，这在合理范围内`);
+        }
+        throw new Error(`文件大小异常: ${fileSize} 字节，超过最大限制 ${MAX_FILE_SIZE} 字节`);
+      }
+      
+      // 检查响应数据本身的大小
+      logDebug(`响应数据长度: ${startResponse.data.length} 字节`);
+
+      // 尝试分配 Buffer，如果失败会抛出错误
+      try {
+        fileData = Buffer.alloc(fileSize);
+      } catch (error) {
+        if (error.message && error.message.includes('allocation')) {
+          throw new Error(`无法分配内存: 文件大小 ${fileSize} 字节过大`);
+        }
+        throw error;
+      }
+      
+      if (onProgress) onProgress(5, `文件大小: ${fileSize} 字节，开始读取数据...`);
+
+      // Step 2: Read file data in chunks
+      while (offset < fileSize && !cancelled) {
+        const remaining = fileSize - offset;
+        const chunkSize = Math.min(remaining, MAX_DATA_SIZE);
+        
+        // Build GET_NTC_TABLE_DATA command: [offset(4), length(1)]
+        const dataRequest = Buffer.alloc(5);
+        dataRequest.writeUInt32LE(offset, 0);
+        dataRequest[4] = chunkSize;
+
+        if (onProgress) {
+          const progress = Math.floor((offset / fileSize) * 90) + 5; // 5-95%
+          onProgress(progress, `读取中: ${offset}/${fileSize} 字节 (${progress}%)`);
+        }
+
+        // GET_NTC_TABLE_DATA command timeout
+        const dataResponse = await sendCommandWithRetry(PROTOCOL.CMD_GET_NTC_TABLE_DATA, dataRequest, 1000, 8, electron);
+        
+        // Parse GET_NTC_TABLE_DATA response: [status(1), fileId(1), offset(4), dataLength(1), data(N)]
+        if (dataResponse.data.length < 7) {
+          throw new Error('读取数据响应格式错误');
+        }
+
+        const dataStatus = dataResponse.data[0];
+        if (dataStatus !== PROTOCOL.STATUS_SUCCESS) {
+          const statusMessages = {
+            [PROTOCOL.STATUS_PARAM_ERROR]: '参数错误',
+            [PROTOCOL.STATUS_OFFSET_ERROR]: '偏移地址错误',
+            [PROTOCOL.STATUS_WRITE_FAIL]: '读取失败'
+          };
+          throw new Error(statusMessages[dataStatus] || `读取数据失败: 状态码 0x${dataStatus.toString(16).padStart(2, '0')}`);
+        }
+
+        const receivedFileId = dataResponse.data[1];
+        const receivedOffset = dataResponse.data.readUInt32LE(2);
+        const receivedDataLength = dataResponse.data[6];
+        const receivedData = dataResponse.data.slice(7, 7 + receivedDataLength);
+
+        if (receivedFileId !== fileId) {
+          throw new Error(`文件ID不匹配: 期望 ${fileId}, 收到 ${receivedFileId}`);
+        }
+
+        if (receivedOffset !== offset) {
+          throw new Error(`偏移地址不匹配: 期望 ${offset}, 收到 ${receivedOffset}`);
+        }
+
+        if (receivedDataLength !== chunkSize && offset + receivedDataLength !== fileSize) {
+          throw new Error(`数据长度不匹配: 期望 ${chunkSize}, 收到 ${receivedDataLength}`);
+        }
+
+        // Copy received data to file buffer
+        receivedData.copy(fileData, offset, 0, receivedDataLength);
+
+        offset += receivedDataLength;
+        
+        // Small delay between chunks
+        await new Promise(resolve => setTimeout(resolve, 10));
+      }
+
+      if (cancelled) {
+        if (onProgress) onProgress(0, '读取已取消');
+        throw new Error('读取已取消');
+      }
+
+      // Step 3: Send GET_NTC_TABLE_END command
+      if (onProgress) onProgress(95, '发送读取结束命令...');
+
+      const endData = Buffer.alloc(0);
+      const endResponse = await sendCommandWithRetry(PROTOCOL.CMD_GET_NTC_TABLE_END, endData, 500, 8, electron);
+      
+      // Parse GET_NTC_TABLE_END response: [status(1), fileId(1)]
+      if (endResponse.data.length < 2) {
+        throw new Error('读取结束响应格式错误');
+      }
+
+      const endStatus = endResponse.data[0];
+      if (endStatus !== PROTOCOL.STATUS_SUCCESS) {
+        const statusMessages = {
+          [PROTOCOL.STATUS_PARAM_ERROR]: '参数错误'
+        };
+        throw new Error(statusMessages[endStatus] || `读取结束失败: 状态码 0x${endStatus.toString(16).padStart(2, '0')}`);
+      }
+
+      if (onProgress) onProgress(100, 'NTC表读取完成');
+      
+      return {
+        success: true,
+        fileId: fileId,
+        fileSize: fileSize,
+        fileData: fileData,
+        cancelRead: cancelRead
+      };
+    } catch (error) {
+      if (onProgress) {
+        onProgress(0, `读取失败: ${error.message}`);
+      }
+      throw error;
+    }
+  }
+
   // 获取PROTOCOL常量（从已加载的模块）
   const getProtocol = () => {
     if (PROTOCOL) {
@@ -630,6 +899,8 @@ export function useProtocol(store = null, logger = null) {
     setSystemParam,
     setDacRawVoltage,
     transferFile,
+    readNtcTable,
+    saveParams,
     get PROTOCOL() { return getProtocol(); }, // 暴露PROTOCOL常量以便组件使用
   };
 }

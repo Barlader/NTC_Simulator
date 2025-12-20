@@ -14,9 +14,11 @@
 enum statemachine_msg_type {
 	STATEMACHINE_MSG_KEY,          /* Key input message */
 	STATEMACHINE_MSG_ENCODER,      /* Encoder input message */
-	STATEMACHINE_MSG_FILE_START,   /* File upgrade start */
+	STATEMACHINE_MSG_FILE_START,   /* File upgrade start (download) */
 	STATEMACHINE_MSG_FILE_END,     /* File upgrade end (success) */
 	STATEMACHINE_MSG_FILE_FAILED,  /* File upgrade failed */
+	STATEMACHINE_MSG_FILE_READ_START,  /* File read start (upload) */
+	STATEMACHINE_MSG_FILE_READ_END,    /* File read end (upload complete) */
 };
 
 /* State machine message structure */

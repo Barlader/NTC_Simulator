@@ -26,6 +26,7 @@
 #include "statemachine_task.h"
 #include "ntc_storage.h"
 #include "parameter.h"
+#include "ntc_table_manager.h"
 
 static const struct device *clk = DEVICE_DT_GET(DT_NODELABEL(rcc));
 static const struct device *i2c_dev = DEVICE_DT_GET(DT_ALIAS(my_i2c_bus));
@@ -205,6 +206,37 @@ static const char *key_event_str(enum key_event_type event)
 }
 
 /**
+ * @brief Load parameters from storage
+ * 
+ * Read parameter settings from storage and load into parameter array.
+ * This function should be called after storage_init().
+ * 
+ * @return 0 on success, negative error code on failure
+ */
+static int load_parameters_from_storage(void)
+{
+	size_t actual_length = 0;
+	int32_t *param_array = parameter_get_array();
+	int ret = storage_file_read(STORAGE_FILE_ID_PARAMETER_SETTING,
+				    (uint8_t *)param_array,
+				    PARAM_TYPE_MAX * sizeof(int32_t),
+				    &actual_length);
+	if (ret == 0 && actual_length > 0) {
+		printk("Parameters loaded from storage: %u bytes\r\n", (unsigned int)actual_length);
+		/* Debug: Print first few parameter values */
+		printk("Debug: First 4 params: %d, %d, %d, %d\r\n",
+		       param_array[0], param_array[1], param_array[2], param_array[3]);
+		return 0;
+	}
+	if (ret != 0) {
+		printk("Warning: Failed to load parameters from storage, ret=%d\r\n", ret);
+		return ret;
+	}
+	printk("Warning: No parameters found in storage\r\n");
+	return -1;
+}
+
+/**
  * @brief Read and validate NTC table
  * 
  * Read NTC table from storage and validate header and CRC32.
@@ -337,29 +369,21 @@ int main(void)
 	}
 
 	storage_init();
-	/* Read parameter settings from storage */
-	size_t actual_length = 0;
-	int ret_storage = storage_file_read(STORAGE_FILE_ID_PARAMETER_SETTING, 
-					    (uint8_t *)parameter_get_array(), 
-					    PARAM_TYPE_MAX * sizeof(int32_t), 
-					    &actual_length);
-	if (ret_storage == 0 && actual_length > 0) {
-		/* Load parameters from storage */
-		printk("Parameters loaded from storage: %u bytes\r\n", (unsigned int)actual_length);
+	/* Load parameters from storage */
+	if (load_parameters_from_storage() != 0) {
+		printk("Warning: Failed to load parameters from storage\r\n");
 	}
-	
-	/* Test: Read and validate NTC table 0 (if exists) */
-	test_read_ntc_table(0);
-	
-	/* Uncomment the line below to test write/read functionality */
-	/* test_storage_write_read(0); */
+	/* Initialize NTC table manager and load tables for all channels */
+	if (ntc_table_manager_init() != 0) {
+		printk("Warning: NTC table manager init failed\r\n");
+	}
 	
 	/* Initialize MCP4728 control task */
 	if (mcp4728_task_init() != 0) {
 		printk("MCP4728 task init failed\r\n");
 		return -1;
 	}
-	
+
 	lcd_init();
 	lcd_fill_rectangle(0, 0, 159, 79, RGB888_TO_RGB565(255, 0, 0));		
 	while (1) {

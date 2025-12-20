@@ -19,6 +19,10 @@ const PROTOCOL = {
     CMD_FILE_DATA: 0x04,
     CMD_FILE_END: 0x05,
     CMD_SET_DAC_RAW_VOLTAGE: 0x06,
+    CMD_GET_NTC_TABLE_START: 0x07,
+    CMD_GET_NTC_TABLE_DATA: 0x08,
+    CMD_GET_NTC_TABLE_END: 0x09,
+    CMD_SAVE_PARAM: 0x0A,
     
     // Response commands
     RESP_SET_PARAM: 0x81,
@@ -27,6 +31,10 @@ const PROTOCOL = {
     RESP_FILE_DATA: 0x84,
     RESP_FILE_END: 0x85,
     RESP_SET_DAC_RAW_VOLTAGE: 0x86,
+    RESP_GET_NTC_TABLE_START: 0x87,
+    RESP_GET_NTC_TABLE_DATA: 0x88,
+    RESP_GET_NTC_TABLE_END: 0x89,
+    RESP_SAVE_PARAM: 0x8A,
     
     // Parameter types - Temperature (0x00-0x07)
     PARAM_TYPE_CH0_TEMP: 0x00,
@@ -78,13 +86,21 @@ const PROTOCOL = {
     
     // Status codes
     STATUS_SUCCESS: 0x00,
-    STATUS_PARAM_ERROR: 0x01,
-    STATUS_WRITE_FAIL: 0x02,
-    STATUS_CHECKSUM_ERROR: 0x03,
-    STATUS_FRAME_ERROR: 0x04,
-    STATUS_CMD_UNSUPPORTED: 0x05,
-    STATUS_DEVICE_BUSY: 0x06,
-    STATUS_TRANSFER_INCOMPLETE: 0x07,
+    STATUS_PARAM_ERROR: 0x01,          // 通用参数错误
+    STATUS_WRITE_FAIL: 0x02,            // 写入失败
+    STATUS_CHECKSUM_ERROR: 0x03,        // 校验和错误
+    STATUS_FRAME_ERROR: 0x04,           // 帧格式错误
+    STATUS_CMD_UNSUPPORTED: 0x05,       // 不支持的命令
+    STATUS_DEVICE_BUSY: 0x06,           // 设备忙
+    STATUS_TRANSFER_INCOMPLETE: 0x07,   // 传输不完整
+    // 以下状态码在实际使用中映射到 STATUS_PARAM_ERROR (0x01)
+    // 它们用于提供更具体的错误信息，但状态码值相同
+    STATUS_OFFSET_ERROR: 0x01,          // 偏移地址错误（映射到 PARAM_ERROR）
+    STATUS_FILE_ID_INVALID: 0x01,       // 文件ID无效（映射到 PARAM_ERROR）
+    STATUS_STORAGE_FULL: 0x02,          // 存储空间已满（映射到 WRITE_FAIL）
+    STATUS_CHECKSUM_FAIL: 0x01,         // 校验失败（映射到 PARAM_ERROR）
+    STATUS_CHANNEL_INVALID: 0x01,       // 通道无效（映射到 PARAM_ERROR）
+    STATUS_OUT_OF_RANGE: 0x02,          // 超出范围（映射到 WRITE_FAIL）
     
     // Channel definitions
     CHANNEL_MIN: 0,
@@ -193,16 +209,30 @@ class ProtocolParser {
                 
             case FRAME_STATE.WAIT_LEN:
                 this.frame.dataLen = byte;
+                // Strict check: dataLen must be <= MAX_DATA_LEN
                 if (this.frame.dataLen > PROTOCOL.MAX_DATA_LEN) {
+                    console.error(`[ProtocolParser] Invalid dataLen: ${this.frame.dataLen}, max: ${PROTOCOL.MAX_DATA_LEN}, resetting parser`);
                     this.reset();
                     return;
                 }
                 if (this.frame.dataLen === 0) {
                     this.state = FRAME_STATE.WAIT_CHECKSUM;
                 } else {
-                    this.frame.data = Buffer.alloc(this.frame.dataLen);
-                    this.rxCount = 0;
-                    this.state = FRAME_STATE.RECEIVE_DATA;
+                    // Additional safety check before allocating buffer
+                    if (this.frame.dataLen > PROTOCOL.MAX_DATA_LEN) {
+                        console.error(`[ProtocolParser] DataLen exceeds max before allocation: ${this.frame.dataLen}`);
+                        this.reset();
+                        return;
+                    }
+                    try {
+                        this.frame.data = Buffer.alloc(this.frame.dataLen);
+                        this.rxCount = 0;
+                        this.state = FRAME_STATE.RECEIVE_DATA;
+                    } catch (error) {
+                        console.error(`[ProtocolParser] Failed to allocate buffer for dataLen=${this.frame.dataLen}:`, error);
+                        this.reset();
+                        return;
+                    }
                 }
                 break;
                 
@@ -230,29 +260,56 @@ class ProtocolParser {
      * Check frame checksum
      */
     checkChecksum() {
-        const checksumBuffer = Buffer.from([
-            this.frame.cmd,
-            this.frame.dataLen,
-            ...this.frame.data
-        ]);
-        const calculatedChecksum = calculateChecksum(checksumBuffer);
-        
-        if (calculatedChecksum === this.frame.checksum) {
-            this.state = FRAME_STATE.COMPLETE;
-            if (this.onFrameReceived) {
-                this.onFrameReceived({
-                    cmd: this.frame.cmd,
-                    dataLen: this.frame.dataLen,
-                    data: Buffer.from(this.frame.data),
-                    checksum: this.frame.checksum
-                });
+        try {
+            // Safety check: ensure dataLen is reasonable
+            if (this.frame.dataLen > PROTOCOL.MAX_DATA_LEN) {
+                console.error(`[ProtocolParser] Invalid dataLen in checkChecksum: ${this.frame.dataLen}, max: ${PROTOCOL.MAX_DATA_LEN}`);
+                this.reset();
+                return;
             }
-        } else {
-            // Checksum error
-            console.error('Checksum error:', {
-                calculated: calculatedChecksum,
-                received: this.frame.checksum
-            });
+            
+            // Build checksum buffer safely
+            let checksumBuffer;
+            if (this.frame.dataLen === 0) {
+                checksumBuffer = Buffer.from([this.frame.cmd, this.frame.dataLen]);
+            } else {
+                // For small buffers, use spread operator
+                // For larger buffers, use Buffer.concat to avoid memory issues
+                if (this.frame.dataLen <= 100) {
+                    checksumBuffer = Buffer.from([
+                        this.frame.cmd,
+                        this.frame.dataLen,
+                        ...this.frame.data
+                    ]);
+                } else {
+                    // Use Buffer.concat for larger buffers
+                    checksumBuffer = Buffer.concat([
+                        Buffer.from([this.frame.cmd, this.frame.dataLen]),
+                        this.frame.data
+                    ]);
+                }
+            }
+            
+            const calculatedChecksum = calculateChecksum(checksumBuffer);
+            
+            if (calculatedChecksum === this.frame.checksum) {
+                this.state = FRAME_STATE.COMPLETE;
+                if (this.onFrameReceived) {
+                    // Create a copy of the data buffer
+                    const dataCopy = Buffer.from(this.frame.data);
+                    this.onFrameReceived({
+                        cmd: this.frame.cmd,
+                        dataLen: this.frame.dataLen,
+                        data: dataCopy,
+                        checksum: this.frame.checksum
+                    });
+                }
+            } else {
+                // Checksum error
+                console.error(`[ProtocolParser] Checksum error: calculated=0x${calculatedChecksum.toString(16).padStart(2, '0')}, received=0x${this.frame.checksum.toString(16).padStart(2, '0')}, CMD=0x${this.frame.cmd.toString(16).padStart(2, '0')}, dataLen=${this.frame.dataLen}`);
+            }
+        } catch (error) {
+            console.error(`[ProtocolParser] Error in checkChecksum:`, error);
         }
         this.reset();
     }
@@ -360,6 +417,21 @@ class ProtocolHelper {
             status: buffer[0],
             paramType: buffer[1],
             value: buffer.readInt32LE(2)
+        };
+    }
+    
+    /**
+     * Parse SAVE_PARAM response
+     * @param {Buffer|Array|Uint8Array} data - Response data
+     * @returns {object} Parsed response {status}
+     */
+    static parseSaveParamResponse(data) {
+        const buffer = ProtocolHelper.ensureBuffer(data);
+        if (buffer.length < 1) {
+            return null;
+        }
+        return {
+            status: buffer[0]
         };
     }
 }

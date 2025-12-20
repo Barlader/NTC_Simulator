@@ -15,7 +15,8 @@
 /* State machine states - flat state machine, no hierarchy */
 enum sm_states {
 	STATE_IDLE,
-	STATE_FILE_UPGRADE,
+	STATE_FILE_UPGRADE,      /* Download file */
+	STATE_FILE_UPLOAD,       /* Upload file (read) */
 	STATE_UPGRADE_FAILED,
 };
 
@@ -100,6 +101,9 @@ static enum smf_state_result idle_run(void *obj)
 	case STATEMACHINE_MSG_FILE_START:
 		smf_set_state(&s->ctx, &sm_states[STATE_FILE_UPGRADE]);
 		break;
+	case STATEMACHINE_MSG_FILE_READ_START:
+		smf_set_state(&s->ctx, &sm_states[STATE_FILE_UPLOAD]);
+		break;
 	default:
 		break;
 	}
@@ -154,6 +158,53 @@ static enum smf_state_result file_upgrade_run(void *obj)
 }
 
 /**
+ * @brief FILE_UPLOAD state entry function
+ */
+static void file_upload_entry(void *obj)
+{
+	struct sm_object *s = (struct sm_object *)obj;
+	printk("StateMachine: Enter FILE_UPLOAD state - type=%u id=%u size=%u\r\n",
+	       s->msg.data.file_start.file_type,
+	       s->msg.data.file_start.file_id,
+	       s->msg.data.file_start.file_size);
+	/* Start 1 minute upload timeout timer */
+	k_timer_start(&s->upgrade_timeout_timer, K_MINUTES(1), K_NO_WAIT);
+}
+
+/**
+ * @brief FILE_UPLOAD state exit function
+ */
+static void file_upload_exit(void *obj)
+{
+	struct sm_object *s = (struct sm_object *)obj;
+	/* Stop upload timeout timer */
+	k_timer_stop(&s->upgrade_timeout_timer);
+}
+
+/**
+ * @brief FILE_UPLOAD state run function
+ */
+static enum smf_state_result file_upload_run(void *obj)
+{
+	struct sm_object *s = (struct sm_object *)obj;
+	switch (s->msg.type) {
+	case STATEMACHINE_MSG_KEY:
+		/* Ignore key messages during upload */
+		break;
+	case STATEMACHINE_MSG_FILE_READ_END:
+		smf_set_state(&s->ctx, &sm_states[STATE_IDLE]);
+		printk("StateMachine: Upload completed, back to IDLE state\r\n");
+		break;
+	case STATEMACHINE_MSG_FILE_FAILED:
+		smf_set_state(&s->ctx, &sm_states[STATE_UPGRADE_FAILED]);
+		break;
+	default:
+		break;
+	}
+	return SMF_EVENT_HANDLED;
+}
+
+/**
  * @brief UPGRADE_FAILED state entry function
  */
 static void upgrade_failed_entry(void *obj)
@@ -189,6 +240,13 @@ static const struct smf_state sm_states[] = {
 		file_upgrade_entry,
 		file_upgrade_run,
 		file_upgrade_exit,
+		NULL,            /* no parent */
+		NULL             /* no initial transition */
+	),
+	[STATE_FILE_UPLOAD] = SMF_CREATE_STATE(
+		file_upload_entry,
+		file_upload_run,
+		file_upload_exit,
 		NULL,            /* no parent */
 		NULL             /* no initial transition */
 	),

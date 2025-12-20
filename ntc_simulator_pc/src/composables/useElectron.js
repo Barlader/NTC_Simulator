@@ -59,6 +59,25 @@ export function useElectron() {
     saveCSV: async (content, filename) => {
       return await ipcRenderer.invoke('save-csv', { content, filename });
     },
+    saveBinary: async (buffer, filename) => {
+      // Electron IPC supports Buffer objects directly and will serialize them
+      // as {type: 'Buffer', data: [...]}. We can pass the Buffer directly.
+      // However, to avoid potential issues with very large buffers, we'll
+      // use the buffer's toJSON() method which is more reliable.
+      let dataToSend;
+      if (Buffer.isBuffer(buffer)) {
+        // Use toJSON() which returns {type: 'Buffer', data: [...]}
+        // This is the standard way Electron IPC handles Buffer objects
+        dataToSend = buffer.toJSON();
+      } else if (buffer instanceof Uint8Array) {
+        // Convert Uint8Array to Buffer format
+        dataToSend = Buffer.from(buffer).toJSON();
+      } else {
+        // Try to convert to Buffer first
+        dataToSend = Buffer.from(buffer).toJSON();
+      }
+      return await ipcRenderer.invoke('save-binary', { data: dataToSend, filename });
+    },
     onSerialData: (callback) => {
       ipcRenderer.on('serial-data', (event, frame) => callback(frame));
       return () => ipcRenderer.removeAllListeners('serial-data');

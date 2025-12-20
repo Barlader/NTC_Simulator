@@ -18,12 +18,22 @@ static struct gd25qxx_device g_flash_dev;
 /* Static buffer for header operations (256 bytes for page alignment) */
 static uint8_t g_header_buffer[STORAGE_PAGE_SIZE];
 
+/* Static buffer for page write operations (256 bytes for page alignment) */
+static uint8_t g_page_write_buffer[STORAGE_PAGE_SIZE];
+
+/* Static buffer for sector erase check (256 bytes for page alignment) */
+static uint8_t g_sector_check_buffer[STORAGE_PAGE_SIZE];
+
 /**
  * @brief Calculate CRC32 checksum
  * 
  * CRC32 implementation for data validation.
+ * 
+ * @param data Data buffer
+ * @param len Data length
+ * @return CRC32 checksum value
  */
-static uint32_t calculate_crc32(const uint8_t *data, size_t len)
+uint32_t storage_calculate_crc32(const uint8_t *data, size_t len)
 {
 	uint32_t crc = 0xFFFFFFFF;
 	uint32_t polynomial = 0xEDB88320;
@@ -40,6 +50,35 @@ static uint32_t calculate_crc32(const uint8_t *data, size_t len)
 	}
 	
 	return ~crc;
+}
+
+/**
+ * @brief Update CRC32 incrementally
+ * 
+ * This function updates CRC32 checksum with new data.
+ * Initial value should be 0xFFFFFFFF.
+ * 
+ * @param crc Current CRC32 value (should be 0xFFFFFFFF initially)
+ * @param data Data buffer
+ * @param len Data length
+ * @return Updated CRC32 value
+ */
+uint32_t storage_update_crc32(uint32_t crc, const uint8_t *data, size_t len)
+{
+	uint32_t polynomial = 0xEDB88320;
+	
+	for (size_t i = 0; i < len; i++) {
+		crc ^= data[i];
+		for (int j = 0; j < 8; j++) {
+			if (crc & 1) {
+				crc = (crc >> 1) ^ polynomial;
+			} else {
+				crc >>= 1;
+			}
+		}
+	}
+	
+	return crc;
 }
 
 /**
@@ -138,6 +177,21 @@ uint32_t storage_file_id_to_address(uint8_t file_id)
 }
 
 /**
+ * @brief Read file header from storage
+ */
+int storage_file_read_header(uint8_t file_id, struct storage_file_header *header)
+{
+	uint32_t base_addr = file_id_to_address(file_id);
+	if (base_addr == 0xFFFFFFFF) {
+		return STORAGE_ERR_INVALID;
+	}
+	if (header == NULL) {
+		return STORAGE_ERR_INVALID;
+	}
+	return read_file_header(base_addr, header);
+}
+
+/**
  * @brief Initialize storage module
  */
 int storage_init(void)
@@ -211,7 +265,7 @@ int storage_file_read(uint8_t file_id, uint8_t *data, size_t max_read_length,
 		return STORAGE_ERR_IO;
 	}
 	/* Verify CRC32 */
-	uint32_t calculated_crc = calculate_crc32(data, header.data_length);
+	uint32_t calculated_crc = storage_calculate_crc32(data, header.data_length);
 	if (calculated_crc != header.crc32) {
 		return STORAGE_ERR_CHECKSUM;
 	}
@@ -222,7 +276,51 @@ int storage_file_read(uint8_t file_id, uint8_t *data, size_t max_read_length,
 }
 
 /**
+ * @brief Read file data from storage (without validation)
+ * 
+ * Read file data from flash starting after the header page.
+ * This function does not validate header or CRC32, it just reads raw data.
+ * 
+ * @param file_id File ID
+ * @param data Output buffer for file data
+ * @param length Number of bytes to read
+ * @return 0 on success, negative error code on failure
+ */
+int storage_file_read_data(uint8_t file_id, uint8_t *data, size_t length)
+{
+	int ret;
+	uint32_t base_addr = file_id_to_address(file_id);
+	if (base_addr == 0xFFFFFFFF) {
+		return STORAGE_ERR_INVALID;
+	}
+	if (data == NULL || length == 0) {
+		return STORAGE_ERR_INVALID;
+	}
+	/* Calculate data address (skip header page) */
+	uint32_t data_addr = base_addr + STORAGE_PAGE_SIZE;
+	printk("Storage: Read - file_id=%u, base_addr=0x%08X, data_addr=0x%08X, length=%u\r\n",
+	       file_id, base_addr, data_addr, length);
+	/* Read data */
+	ret = gd25qxx_read(&g_flash_dev, data_addr, data, length);
+	if (ret != 0) {
+		printk("Storage: Read failed, ret=%d\r\n", ret);
+		return STORAGE_ERR_IO;
+	}
+	printk("Storage: Read successful\r\n");
+	return STORAGE_OK;
+}
+
+/**
  * @brief Write file data to storage
+ * 
+ * Write data to flash at specified offset from file start (excluding header).
+ * Data is written starting after the header page (base_addr + STORAGE_PAGE_SIZE).
+ * 
+ * @param file_id File ID
+ * @param offset Offset from file data start (excluding header), in bytes
+ * @param data_length Length of data to write, in bytes
+ * @param data Pointer to data to write
+ * @return 0 on success, negative error code on failure
  */
 int storage_file_write(uint8_t file_id, uint32_t offset, size_t data_length,
 		       const uint8_t *data)
@@ -239,46 +337,10 @@ int storage_file_write(uint8_t file_id, uint32_t offset, size_t data_length,
 	if (offset + data_length > STORAGE_MAX_FILE_SIZE) {
 		return STORAGE_ERR_RANGE;
 	}
-	/* If offset is 0, check if header exists, if not write header first */
-	if (offset == 0) {
-		struct storage_file_header header;
-		ret = read_file_header(base_addr, &header);
-		/* If header doesn't exist or magic is invalid, write new header */
-		if (ret != STORAGE_OK || header.magic != STORAGE_FILE_MAGIC) {
-			header.magic = STORAGE_FILE_MAGIC;
-			header.file_type = file_id_to_type(file_id);
-			header.reserved = 0;
-			header.data_length = 0; /* Will be updated in storage_file_update_header() */
-			header.crc32 = 0; /* Will be updated in storage_file_update_header() */
-			ret = write_file_header(base_addr, &header);
-			if (ret != STORAGE_OK) {
-				return ret;
-			}
-		}
-	}
 	/* Calculate data write address (skip header page) */
 	uint32_t data_addr = base_addr + STORAGE_PAGE_SIZE + offset;
-	/* Check if we need to erase sector */
-	uint32_t sector_addr = base_addr & ~(STORAGE_SECTOR_SIZE - 1);
-	/* Check first page of data area to see if erase is needed */
-	uint32_t first_data_page = data_addr & ~(STORAGE_PAGE_SIZE - 1);
-	uint8_t check_buf[STORAGE_PAGE_SIZE];
-	ret = gd25qxx_read(&g_flash_dev, first_data_page, check_buf, STORAGE_PAGE_SIZE);
-	if (ret == 0) {
-		bool needs_erase = false;
-		for (size_t i = 0; i < STORAGE_PAGE_SIZE; i++) {
-			if (check_buf[i] != 0xFF) {
-				needs_erase = true;
-				break;
-			}
-		}
-		if (needs_erase) {
-			ret = gd25qxx_sector_erase(&g_flash_dev, sector_addr);
-			if (ret != 0) {
-				return STORAGE_ERR_IO;
-			}
-		}
-	}
+	printk("Storage: Write - file_id=%u, base_addr=0x%08X, offset=%u, data_length=%u, data_addr=0x%08X\r\n",
+	       file_id, base_addr, offset, data_length, data_addr);
 	/* Write data in page-aligned chunks */
 	size_t remaining = data_length;
 	const uint8_t *src = data;
@@ -291,8 +353,8 @@ int storage_file_write(uint8_t file_id, uint32_t offset, size_t data_length,
 		if (chunk_size > remaining) {
 			chunk_size = remaining;
 		}
-		/* Prepare page buffer */
-		uint8_t page_buf[STORAGE_PAGE_SIZE];
+		/* Prepare page buffer (use static buffer to avoid stack overflow) */
+		uint8_t *page_buf = g_page_write_buffer;
 		/* Read existing page data if not at page start or not full page */
 		if (chunk_offset > 0 || chunk_size < STORAGE_PAGE_SIZE) {
 			ret = gd25qxx_read(&g_flash_dev, chunk_start, page_buf, STORAGE_PAGE_SIZE);
@@ -305,10 +367,14 @@ int storage_file_write(uint8_t file_id, uint32_t offset, size_t data_length,
 		/* Copy data into page buffer */
 		memcpy(&page_buf[chunk_offset], src, chunk_size);
 		/* Write page */
+		printk("Storage: Writing page at 0x%08X, chunk_size=%u, chunk_offset=%u\r\n",
+		       chunk_start, chunk_size, chunk_offset);
 		ret = gd25qxx_write(&g_flash_dev, chunk_start, page_buf, STORAGE_PAGE_SIZE);
 		if (ret != 0) {
+			printk("Storage: Page write failed at 0x%08X, ret=%d\r\n", chunk_start, ret);
 			return STORAGE_ERR_IO;
 		}
+		printk("Storage: Page write successful at 0x%08X\r\n", chunk_start);
 		/* Advance */
 		src += chunk_size;
 		current_addr += chunk_size;
@@ -320,7 +386,7 @@ int storage_file_write(uint8_t file_id, uint32_t offset, size_t data_length,
 /**
  * @brief Update file header (CRC32 and data_length)
  */
-int storage_file_update_header(uint8_t file_id, uint32_t file_size)
+int storage_file_update_header(uint8_t file_id, uint32_t file_size, uint32_t crc32)
 {
 	int ret;
 	uint32_t base_addr = file_id_to_address(file_id);
@@ -330,35 +396,14 @@ int storage_file_update_header(uint8_t file_id, uint32_t file_size)
 	if (file_size > STORAGE_MAX_FILE_SIZE) {
 		return STORAGE_ERR_RANGE;
 	}
-	/* Read current header */
+	/* Construct header directly */
 	struct storage_file_header header;
-	ret = read_file_header(base_addr, &header);
-	if (ret != STORAGE_OK) {
-		return ret;
-	}
-	/* Validate magic */
-	if (header.magic != STORAGE_FILE_MAGIC) {
-		return STORAGE_ERR_NOT_FOUND;
-	}
-	/* Read all file data to calculate CRC32 */
-	/* Use static buffer to avoid large stack allocation */
-	uint8_t *data_buf = k_malloc(file_size);
-	if (data_buf == NULL) {
-		return STORAGE_ERR_IO;
-	}
-	uint32_t data_addr = base_addr + STORAGE_PAGE_SIZE;
-	ret = gd25qxx_read(&g_flash_dev, data_addr, data_buf, file_size);
-	if (ret != 0) {
-		k_free(data_buf);
-		return STORAGE_ERR_IO;
-	}
-	/* Calculate CRC32 */
-	uint32_t crc32 = calculate_crc32(data_buf, file_size);
-	k_free(data_buf);
-	/* Update header */
+	header.magic = STORAGE_FILE_MAGIC;
+	header.file_type = file_id_to_type(file_id);
+	header.reserved = 0;
 	header.data_length = (uint16_t)file_size;
 	header.crc32 = crc32;
-	/* Write updated header */
+	/* Write header */
 	ret = write_file_header(base_addr, &header);
 	if (ret != STORAGE_OK) {
 		return ret;
@@ -369,47 +414,32 @@ int storage_file_update_header(uint8_t file_id, uint32_t file_size)
 /**
  * @brief Validate file header and CRC32
  */
-int storage_file_validate(uint8_t file_id)
+int storage_file_validate(const struct storage_file_header *header,
+			  const uint8_t *data, uint8_t file_id)
 {
-	int ret;
-	uint32_t base_addr = file_id_to_address(file_id);
-	if (base_addr == 0xFFFFFFFF) {
+	if (header == NULL) {
 		return STORAGE_ERR_INVALID;
 	}
-	/* Read header */
-	struct storage_file_header header;
-	ret = read_file_header(base_addr, &header);
-	if (ret != STORAGE_OK) {
-		return ret;
-	}
 	/* Validate magic */
-	if (header.magic != STORAGE_FILE_MAGIC) {
+	if (header->magic != STORAGE_FILE_MAGIC) {
 		return STORAGE_ERR_NOT_FOUND;
 	}
 	/* Validate file type */
 	uint8_t expected_type = file_id_to_type(file_id);
-	if (header.file_type != expected_type) {
+	if (header->file_type != expected_type) {
 		return STORAGE_ERR_INVALID;
 	}
 	/* If no data, consider it valid */
-	if (header.data_length == 0) {
+	if (header->data_length == 0) {
 		return STORAGE_OK;
 	}
-	/* Read data and verify CRC32 */
-	uint8_t *data_buf = k_malloc(header.data_length);
-	if (data_buf == NULL) {
-		return STORAGE_ERR_IO;
-	}
-	uint32_t data_addr = base_addr + STORAGE_PAGE_SIZE;
-	ret = gd25qxx_read(&g_flash_dev, data_addr, data_buf, header.data_length);
-	if (ret != 0) {
-		k_free(data_buf);
-		return STORAGE_ERR_IO;
+	/* Validate data pointer */
+	if (data == NULL) {
+		return STORAGE_ERR_INVALID;
 	}
 	/* Calculate and verify CRC32 */
-	uint32_t calculated_crc = calculate_crc32(data_buf, header.data_length);
-	k_free(data_buf);
-	if (calculated_crc != header.crc32) {
+	uint32_t calculated_crc = storage_calculate_crc32(data, header->data_length);
+	if (calculated_crc != header->crc32) {
 		return STORAGE_ERR_CHECKSUM;
 	}
 	return STORAGE_OK;
@@ -428,9 +458,13 @@ int storage_file_delete(uint8_t file_id, uint32_t size)
 
 	/* Erase the entire sector containing the file */
 	uint32_t sector_addr = base_addr & ~(STORAGE_SECTOR_SIZE - 1);
+	printk("Storage: Delete - file_id=%u, base_addr=0x%08X, sector_addr=0x%08X\r\n",
+	       file_id, base_addr, sector_addr);
 	ret = gd25qxx_sector_erase(&g_flash_dev, sector_addr);
 	if (ret != 0) {
+		printk("Storage: Sector erase failed, ret=%d\r\n", ret);
 		return STORAGE_ERR_IO;
 	}
+	printk("Storage: Sector erased successfully\r\n");
 	return STORAGE_OK;
 }

@@ -1,0 +1,770 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="UTF-8">
+    <title>NTC 模拟器控制软件</title>
+    <link href="node_modules/bootstrap/dist/css/bootstrap.min.css" rel="stylesheet">
+    <style>
+        :root {
+            --primary-color: #0d6efd;
+            --success-color: #198754;
+            --danger-color: #dc3545;
+            --warning-color: #ffc107;
+            --info-color: #0dcaf0;
+            --dark-color: #212529;
+            --light-color: #f8f9fa;
+            --border-radius: 10px;
+            --shadow: 0 4px 6px rgba(0, 0, 0, 0.07), 0 2px 4px rgba(0, 0, 0, 0.06);
+            --shadow-hover: 0 8px 12px rgba(0, 0, 0, 0.1), 0 4px 6px rgba(0, 0, 0, 0.08);
+        }
+
+        * {
+            box-sizing: border-box;
+        }
+
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+            margin: 0;
+            padding: 30px;
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            min-height: 100vh;
+            display: flex;
+            flex-direction: column;
+        }
+
+        .app-container {
+            width: 100%;
+            margin: 0;
+            display: flex;
+            flex-direction: column;
+            height: calc(100vh - 60px);
+            gap: 30px;
+        }
+
+        .top-section {
+            display: none;
+        }
+
+        .main-section {
+            display: flex;
+            gap: 30px;
+            flex: 1;
+            min-height: 0;
+            width: 100%;
+        }
+
+        .tab-container {
+            padding: 0;
+            overflow: hidden;
+            flex: 1;
+            display: flex;
+            flex-direction: column;
+            min-height: 0;
+            height: 100%;
+        }
+
+        .nav-tabs {
+            border-bottom: 2px solid #e0e0e0;
+            margin: 0;
+            padding: 0 20px;
+            background-color: #f8f9fa;
+        }
+
+        .nav-tabs .nav-link {
+            border: none;
+            border-bottom: 3px solid transparent;
+            color: #666;
+            padding: 15px 25px;
+            font-weight: 500;
+            transition: all 0.3s ease;
+            margin-right: 5px;
+            background-color: transparent;
+        }
+
+        .nav-tabs .nav-link:hover {
+            border-bottom-color: var(--primary-color);
+            color: var(--primary-color);
+            background-color: rgba(13, 110, 253, 0.05);
+        }
+
+        .nav-tabs .nav-link.active {
+            color: var(--primary-color);
+            border-bottom-color: var(--primary-color);
+            background-color: white;
+        }
+
+        .tab-content {
+            padding: 0;
+            flex: 1;
+            display: flex;
+            flex-direction: column;
+            min-height: 0;
+            overflow: hidden;
+            height: 100%;
+        }
+
+        .tab-pane {
+            flex: 1;
+            display: flex;
+            flex-direction: column;
+            min-height: 0;
+            overflow: hidden;
+            width: 100%;
+        }
+
+        .tab-pane:not(.active) {
+            display: none;
+        }
+
+        .tab-pane.active {
+            display: flex;
+        }
+
+        .tab-pane-content {
+            flex: 1;
+            overflow-y: auto;
+            overflow-x: hidden;
+            min-height: 0;
+            width: 100%;
+            padding: 20px;
+            box-sizing: border-box;
+        }
+
+        #file-transfer-panel {
+            display: flex;
+            flex-direction: column;
+        }
+
+        #control-panel {
+            width: 100%;
+            min-height: 100%;
+        }
+
+        #control-panel-placeholder {
+            width: 100%;
+            height: 100%;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+
+        .tab-pane-content::-webkit-scrollbar {
+            width: 10px;
+        }
+
+        .tab-pane-content::-webkit-scrollbar-track {
+            background: #f1f1f1;
+            border-radius: 5px;
+        }
+
+        .tab-pane-content::-webkit-scrollbar-thumb {
+            background: #888;
+            border-radius: 5px;
+        }
+
+        .tab-pane-content::-webkit-scrollbar-thumb:hover {
+            background: #555;
+        }
+
+        .device-panel {
+            background-color: white;
+            border-radius: var(--border-radius);
+            padding: 30px;
+            box-shadow: var(--shadow);
+            transition: box-shadow 0.3s ease;
+            margin-bottom: 0;
+        }
+
+        .device-panel:hover {
+            box-shadow: var(--shadow-hover);
+        }
+
+        .device-panel h4 {
+            margin-top: 0;
+            margin-bottom: 25px;
+            color: var(--dark-color);
+            font-size: 1.25rem;
+            font-weight: 600;
+            display: flex;
+            align-items: center;
+        }
+
+        .device-panel h5 {
+            margin-top: 0;
+            margin-bottom: 20px;
+            color: var(--dark-color);
+            font-size: 1.1rem;
+            font-weight: 600;
+        }
+
+        .status-indicator {
+            width: 12px;
+            height: 12px;
+            border-radius: 50%;
+            display: inline-block;
+            margin-right: 10px;
+            box-shadow: 0 0 8px currentColor;
+            animation: pulse 2s ease-in-out infinite;
+        }
+
+        @keyframes pulse {
+            0%, 100% { opacity: 1; }
+            50% { opacity: 0.5; }
+        }
+
+        .status-connected {
+            background-color: var(--success-color);
+            color: var(--success-color);
+        }
+
+        .status-disconnected {
+            background-color: var(--danger-color);
+            color: var(--danger-color);
+            animation: none;
+        }
+
+        .left-panel {
+            flex: 0 0 400px;
+            min-width: 350px;
+            max-width: 500px;
+            display: flex;
+            flex-direction: column;
+        }
+
+        .connection-panel {
+            width: 100%;
+            height: 100%;
+            display: flex;
+            flex-direction: column;
+            gap: 20px;
+        }
+
+        .connection-section {
+            flex: 0 0 auto;
+        }
+
+        .debug-section {
+            flex: 1;
+            display: flex;
+            flex-direction: column;
+            min-height: 200px;
+            max-height: 400px;
+        }
+
+        .right-panel {
+            flex: 1;
+            min-width: 500px;
+            display: flex;
+            flex-direction: column;
+            min-height: 0;
+            height: 100%;
+        }
+
+        .table-responsive::-webkit-scrollbar {
+            width: 10px;
+        }
+
+        .table-responsive::-webkit-scrollbar-track {
+            background: #f1f1f1;
+            border-radius: 5px;
+        }
+
+        .table-responsive::-webkit-scrollbar-thumb {
+            background: #888;
+            border-radius: 5px;
+        }
+
+        .table-responsive::-webkit-scrollbar-thumb:hover {
+            background: #555;
+        }
+
+        .debug-container {
+            display: flex;
+            flex-direction: column;
+            flex: 1;
+            min-height: 200px;
+        }
+
+        .debug-container textarea {
+            font-family: 'Consolas', 'Monaco', 'Courier New', monospace;
+            font-size: 12px;
+            line-height: 1.5;
+            white-space: pre;
+            resize: none;
+            flex: 1;
+            min-height: 200px;
+            background-color: #1e1e1e;
+            color: #d4d4d4;
+            border: 1px solid #3e3e3e;
+            padding: 10px;
+            border-radius: 6px;
+        }
+
+        .debug-container textarea:focus {
+            outline: none;
+            border-color: var(--primary-color);
+        }
+
+        #channel-controls {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(400px, 1fr));
+            gap: 15px;
+            padding: 5px 0;
+        }
+
+        .channel-card {
+            background-color: white;
+            border-radius: 12px;
+            border: 2px solid #e0e0e0;
+            box-shadow: 0 4px 12px rgba(0,0,0,0.1);
+            transition: all 0.3s ease;
+            overflow: hidden;
+        }
+
+        .channel-card:hover {
+            box-shadow: 0 6px 20px rgba(0,0,0,0.15);
+            border-color: var(--primary-color);
+            transform: translateY(-2px);
+        }
+
+        .channel-header {
+            background: linear-gradient(135deg, var(--primary-color), #764ba2);
+            color: white;
+            padding: 12px 15px;
+            font-weight: 600;
+            font-size: 1.1rem;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+        }
+
+        .channel-config-select {
+            background: rgba(255,255,255,0.2);
+            border: 1px solid rgba(255,255,255,0.3);
+            color: white;
+            padding: 6px 12px;
+            border-radius: 6px;
+            font-size: 0.9rem;
+            cursor: pointer;
+            transition: all 0.3s ease;
+        }
+
+        .channel-config-select:hover {
+            background: rgba(255,255,255,0.3);
+            border-color: rgba(255,255,255,0.5);
+        }
+
+        .channel-config-select option {
+            background: white;
+            color: #333;
+        }
+
+        .channel-body {
+            padding: 15px;
+        }
+
+        .param-group {
+            margin-bottom: 12px;
+        }
+
+        .table-responsive {
+            max-height: 100%;
+            overflow-y: auto;
+            border-radius: 6px;
+        }
+
+        .table-responsive::-webkit-scrollbar {
+            width: 8px;
+            height: 8px;
+        }
+
+        .table-responsive::-webkit-scrollbar-track {
+            background: #f1f1f1;
+            border-radius: 4px;
+        }
+
+        .table-responsive::-webkit-scrollbar-thumb {
+            background: #888;
+            border-radius: 4px;
+        }
+
+        .table-responsive::-webkit-scrollbar-thumb:hover {
+            background: #555;
+        }
+
+        table {
+            margin-bottom: 0;
+        }
+
+        .table thead th {
+            background-color: var(--primary-color);
+            color: white;
+            font-weight: 600;
+            border: none;
+            padding: 12px;
+        }
+
+        .table tbody td {
+            padding: 10px 12px;
+            vertical-align: middle;
+        }
+
+        .table-striped > tbody > tr:nth-of-type(odd) > td {
+            background-color: rgba(0, 0, 0, 0.02);
+        }
+
+        .table tbody tr:hover {
+            background-color: rgba(13, 110, 253, 0.1);
+        }
+
+        .btn {
+            border-radius: 6px;
+            font-weight: 500;
+            transition: all 0.3s ease;
+            border: none;
+        }
+
+        .btn:hover {
+            transform: translateY(-1px);
+            box-shadow: 0 4px 8px rgba(0, 0, 0, 0.15);
+        }
+
+        .btn:active {
+            transform: translateY(0);
+        }
+
+        .btn-primary {
+            background: linear-gradient(135deg, var(--primary-color), #0056b3);
+        }
+
+        .btn-success {
+            background: linear-gradient(135deg, var(--success-color), #146c43);
+        }
+
+        .btn-secondary {
+            background: linear-gradient(135deg, #6c757d, #5a6268);
+        }
+
+        .btn-info {
+            background: linear-gradient(135deg, var(--info-color), #0aa2c0);
+        }
+
+        .form-control, .form-select {
+            border-radius: 6px;
+            border: 1px solid #ced4da;
+            transition: all 0.3s ease;
+        }
+
+        .form-control:focus, .form-select:focus {
+            border-color: var(--primary-color);
+            box-shadow: 0 0 0 0.2rem rgba(13, 110, 253, 0.25);
+        }
+
+        .progress {
+            height: 8px;
+            border-radius: 4px;
+            background-color: #e9ecef;
+        }
+
+        .progress-bar {
+            background: linear-gradient(90deg, var(--primary-color), #764ba2);
+        }
+
+        .form-check-input:checked {
+            background-color: var(--primary-color);
+            border-color: var(--primary-color);
+        }
+
+        .nested-panel {
+            background-color: #f8f9fa;
+            border-radius: 8px;
+            padding: 20px;
+            margin-top: 20px;
+            border: 1px solid #e0e0e0;
+        }
+
+        .form-label {
+            margin-bottom: 8px;
+            font-weight: 500;
+        }
+
+        .mb-3 {
+            margin-bottom: 20px !important;
+        }
+
+        .mt-2 {
+            margin-top: 10px !important;
+        }
+
+        .table-responsive {
+            max-height: none;
+            overflow-y: auto;
+            border-radius: 6px;
+        }
+
+        .table thead th {
+            background-color: var(--primary-color);
+            color: white;
+            font-weight: 600;
+            border: none;
+            padding: 15px 12px;
+        }
+
+        .table tbody td {
+            padding: 12px;
+            vertical-align: middle;
+        }
+
+        @media (max-width: 1200px) {
+            .main-section {
+                flex-direction: column;
+            }
+            .left-panel {
+                flex: 0 0 auto;
+                max-width: 100%;
+                min-width: auto;
+            }
+            .right-panel {
+                flex: 1;
+                min-width: auto;
+            }
+        }
+
+        @media (max-width: 768px) {
+            body {
+                padding: 15px;
+            }
+            .app-container {
+                height: calc(100vh - 30px);
+                gap: 15px;
+            }
+            .main-section {
+                gap: 15px;
+            }
+            .left-panel {
+                min-width: auto;
+            }
+        }
+    </style>
+</head>
+<body>
+    <div class="app-container">
+        <!-- 主要内容区域：左侧设备连接，右侧标签页视图 -->
+        <div class="main-section">
+            <!-- 左侧：设备连接面板 -->
+            <div class="left-panel">
+                <div class="device-panel connection-panel">
+                    <!-- 设备连接部分 -->
+                    <div class="connection-section">
+                        <h4>
+                            <span class="status-indicator status-disconnected" id="device-status"></span>
+                            设备连接
+                        </h4>
+                        <div class="mb-3">
+                            <label class="form-label">串口</label>
+                            <select class="form-select" id="device-port">
+                                <option value="">选择串口</option>
+                            </select>
+                        </div>
+                        <div class="mb-3">
+                            <label class="form-label">波特率</label>
+                            <select class="form-select" id="device-baudrate">
+                                <option value="9600">9600</option>
+                                <option value="19200">19200</option>
+                                <option value="38400">38400</option>
+                                <option value="57600">57600</option>
+                                <option value="115200" selected>115200</option>
+                            </select>
+                        </div>
+                        <div class="d-grid gap-2">
+                            <button class="btn btn-primary" id="device-connect">连接</button>
+                        </div>
+                    </div>
+
+                    <!-- 调试输出部分 -->
+                    <div class="debug-section">
+                        <h4 style="margin-top: 20px;">调试输出</h4>
+                        <div class="debug-container">
+                            <textarea class="form-control" id="debug-output" readonly></textarea>
+                            <div class="mt-2 d-flex justify-content-between align-items-center">
+                                <div class="form-check">
+                                    <input class="form-check-input" type="checkbox" id="auto-scroll" checked>
+                                    <label class="form-check-label" for="auto-scroll">自动滚动</label>
+                                </div>
+                                <button class="btn btn-secondary btn-sm" id="clear-debug">清除日志</button>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- 右侧：标签页视图 -->
+            <div class="right-panel">
+                <div class="device-panel tab-container">
+                    <!-- 标签导航 -->
+                    <ul class="nav nav-tabs" id="main-tabs" role="tablist">
+                        <li class="nav-item" role="presentation">
+                            <button class="nav-link active" id="channel-tab" data-bs-toggle="tab" data-bs-target="#channel-pane" type="button" role="tab">
+                                通道表格
+                            </button>
+                        </li>
+                        <li class="nav-item" role="presentation">
+                            <button class="nav-link" id="params-tab" data-bs-toggle="tab" data-bs-target="#params-pane" type="button" role="tab">
+                                参数设置
+                            </button>
+                        </li>
+                        <li class="nav-item" role="presentation">
+                            <button class="nav-link" id="file-tab" data-bs-toggle="tab" data-bs-target="#file-pane" type="button" role="tab" style="display: none;">
+                                文件传输
+                            </button>
+                        </li>
+                        <li class="nav-item" role="presentation">
+                            <button class="nav-link" id="export-tab" data-bs-toggle="tab" data-bs-target="#export-pane" type="button" role="tab">
+                                数据导出
+                            </button>
+                        </li>
+                    </ul>
+
+                    <!-- 标签内容 -->
+                <div class="tab-content" id="main-tab-content">
+                    <!-- 通道表格标签页 -->
+                    <div class="tab-pane fade show active" id="channel-pane" role="tabpanel">
+                        <div class="tab-pane-content">
+                            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 20px;">
+                                <h4 style="margin: 0;">通道表格</h4>
+                                <div>
+                                    <button class="btn btn-primary btn-sm me-2" onclick="refreshAllParams()">手动刷新</button>
+                                    <button class="btn btn-success btn-sm" id="toggle-auto-refresh" onclick="toggleAutoRefresh()">开启自动刷新</button>
+                                </div>
+                            </div>
+                            <div class="table-responsive">
+                                <table class="table table-sm table-striped">
+                                    <thead>
+                                        <tr>
+                                            <th>通道</th>
+                                            <th>温度 (°C)</th>
+                                            <th>电阻 (Ω)</th>
+                                            <th>参考电压 (mV)</th>
+                                            <th>NTC 表索引</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody id="data-table">
+                                        <!-- Data will be dynamically generated -->
+                                    </tbody>
+                                </table>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- 参数设置标签页 -->
+                    <div class="tab-pane fade" id="params-pane" role="tabpanel">
+                        <div class="tab-pane-content">
+                            <div id="control-panel-placeholder" style="text-align: center; padding: 50px; color: #999; display: flex; align-items: center; justify-content: center; min-height: 100%;">
+                                <p>请先连接设备以显示参数设置</p>
+                            </div>
+                            <div id="control-panel" style="display: none;">
+                            <!-- 刷新控制 -->
+                            <div class="mb-3" style="text-align: right;">
+                                <button class="btn btn-primary btn-sm me-2" onclick="refreshAllParams()">手动刷新所有参数</button>
+                                <button class="btn btn-success btn-sm" id="toggle-auto-refresh-params" onclick="toggleAutoRefresh()">开启自动刷新</button>
+                            </div>
+                            <!-- 通道参数设置 -->
+                            <div id="channel-controls">
+                                <!-- Channels will be dynamically generated -->
+                            </div>
+
+                            <!-- 系统参数 -->
+                            <div class="nested-panel">
+                                <h5>系统参数</h5>
+                                <div class="row mb-3">
+                                    <div class="col-md-6">
+                                        <label class="form-label">背光</label>
+                                        <input type="number" class="form-control" id="backlight" min="0" max="100" value="50">
+                                        <button class="btn btn-sm btn-primary mt-2" onclick="setBacklight()">设置</button>
+                                    </div>
+                                    <div class="col-md-6">
+                                        <label class="form-label">系统参考电压 (mV)</label>
+                                        <input type="number" class="form-control" id="sys-ref-volt" min="0" max="5000" value="3300">
+                                        <button class="btn btn-sm btn-primary mt-2" onclick="setSysRefVolt()">设置</button>
+                                    </div>
+                                </div>
+                            </div>
+
+                            <!-- DAC 控制 -->
+                            <div class="nested-panel">
+                                <h5>DAC 原始电压控制</h5>
+                                <div class="row mb-3">
+                                    <div class="col-md-6">
+                                        <label class="form-label">通道 A (0-65535)</label>
+                                        <input type="number" class="form-control" id="dac-va" min="0" max="65535" value="0">
+                                    </div>
+                                    <div class="col-md-6">
+                                        <label class="form-label">通道 B (0-65535)</label>
+                                        <input type="number" class="form-control" id="dac-vb" min="0" max="65535" value="0">
+                                    </div>
+                                </div>
+                                <div class="row mb-3">
+                                    <div class="col-md-6">
+                                        <label class="form-label">通道 C (0-65535)</label>
+                                        <input type="number" class="form-control" id="dac-vc" min="0" max="65535" value="0">
+                                    </div>
+                                    <div class="col-md-6">
+                                        <label class="form-label">通道 D (0-65535)</label>
+                                        <input type="number" class="form-control" id="dac-vd" min="0" max="65535" value="0">
+                                    </div>
+                                </div>
+                                <div class="row mb-3">
+                                    <div class="col-12">
+                                        <button class="btn btn-primary" onclick="setDacRawVoltage()">设置所有 DAC 通道</button>
+                                        <button class="btn btn-secondary" onclick="clearAllDac()">清零所有通道</button>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- 文件传输标签页 -->
+                    <div class="tab-pane fade" id="file-pane" role="tabpanel" style="display: none;">
+                        <div class="tab-pane-content" id="file-transfer-panel">
+                            <div class="mb-3">
+                                <label class="form-label">文件类型</label>
+                                <select class="form-select" id="file-type">
+                                    <option value="1">NTC 表文件</option>
+                                    <option value="2">固件文件</option>
+                                </select>
+                            </div>
+                            <div class="mb-3">
+                                <label class="form-label">选择文件</label>
+                                <input type="file" class="form-control" id="file-input">
+                            </div>
+                            <div class="mb-3">
+                                <button class="btn btn-primary" id="start-file-transfer" disabled>开始传输</button>
+                                <button class="btn btn-secondary" id="cancel-file-transfer" disabled>取消传输</button>
+                            </div>
+                            <div class="progress mb-3">
+                                <div id="file-transfer-progress" class="progress-bar" role="progressbar" style="width: 0%"></div>
+                            </div>
+                            <div id="file-transfer-status"></div>
+                        </div>
+                    </div>
+
+                    <!-- 数据导出标签页 -->
+                    <div class="tab-pane fade" id="export-pane" role="tabpanel">
+                        <div class="tab-pane-content">
+                            <div class="mb-3">
+                                <button class="btn btn-success me-2" id="export-data">导出 CSV</button>
+                                <button class="btn btn-info" id="export-params">导出参数</button>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script src="node_modules/@popperjs/core/dist/umd/popper.min.js"></script>
+    <script src="node_modules/bootstrap/dist/js/bootstrap.min.js"></script>
+    <script src="renderer.js"></script>
+</body>
+</html>
+

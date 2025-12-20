@@ -112,9 +112,34 @@ int storage_file_write(uint8_t file_id, uint32_t offset, size_t data_length,
  * 
  * @param file_id File ID
  * @param file_size Total file size (data length, excluding header)
+ * @param crc32 Pre-calculated CRC32 checksum
  * @return 0 on success, negative error code on failure
  */
-int storage_file_update_header(uint8_t file_id, uint32_t file_size);
+int storage_file_update_header(uint8_t file_id, uint32_t file_size, uint32_t crc32);
+
+/**
+ * @brief Calculate CRC32 checksum
+ * 
+ * Calculate CRC32 checksum for a data buffer.
+ * 
+ * @param data Data buffer
+ * @param len Data length
+ * @return CRC32 checksum value
+ */
+uint32_t storage_calculate_crc32(const uint8_t *data, size_t len);
+
+/**
+ * @brief Update CRC32 incrementally
+ * 
+ * This function updates CRC32 checksum with new data.
+ * Initial value should be 0xFFFFFFFF.
+ * 
+ * @param crc Current CRC32 value (should be 0xFFFFFFFF initially)
+ * @param data Data buffer
+ * @param len Data length
+ * @return Updated CRC32 value
+ */
+uint32_t storage_update_crc32(uint32_t crc, const uint8_t *data, size_t len);
 
 /**
  * @brief Get file physical address from file_id
@@ -127,14 +152,41 @@ int storage_file_update_header(uint8_t file_id, uint32_t file_size);
 uint32_t storage_file_id_to_address(uint8_t file_id);
 
 /**
- * @brief Validate file header and CRC32
+ * @brief Read file header from storage
  * 
- * Internal function, but can be used for testing.
+ * Read file header structure from flash.
  * 
  * @param file_id File ID
+ * @param header Output buffer for file header
+ * @return 0 on success, negative error code on failure
+ */
+int storage_file_read_header(uint8_t file_id, struct storage_file_header *header);
+
+/**
+ * @brief Read file data from storage (without validation)
+ * 
+ * Read file data from flash without CRC32 validation.
+ * This function just reads raw data starting after the header page.
+ * 
+ * @param file_id File ID
+ * @param data Output buffer for file data
+ * @param length Number of bytes to read
+ * @return 0 on success, negative error code on failure
+ */
+int storage_file_read_data(uint8_t file_id, uint8_t *data, size_t length);
+
+/**
+ * @brief Validate file header and CRC32
+ * 
+ * Validate file header and CRC32 checksum.
+ * 
+ * @param header File header structure
+ * @param data File data buffer (can be NULL if header.data_length == 0)
+ * @param file_id File ID (for file type validation)
  * @return 0 if valid, negative error code on failure
  */
-int storage_file_validate(uint8_t file_id);
+int storage_file_validate(const struct storage_file_header *header,
+			  const uint8_t *data, uint8_t file_id);
 
 /**
  * @brief Delete file from storage

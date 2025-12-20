@@ -110,8 +110,8 @@
 #define UART_CHANNEL_SYSTEM		0xFF
 
 /* Timeout definitions (milliseconds) */
-#define UART_RX_TIMEOUT_MS		1000
-#define UART_TX_TIMEOUT_MS		3000
+#define UART_RX_TIMEOUT_MS		300
+#define UART_TX_TIMEOUT_MS		300
 
 /* Frame reception state machine */
 enum uart_frame_state {
@@ -144,6 +144,7 @@ struct uart_file_transfer {
 	uint8_t file_id;
 	uint32_t file_size;
 	uint32_t received_size;
+	uint32_t crc32;		/* CRC32 checksum calculated during data reception */
 };
 
 /**

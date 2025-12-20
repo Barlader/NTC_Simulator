@@ -7,6 +7,7 @@
 #include "parameter.h"
 #include "mcp4728_zbus.h"
 #include "statemachine_zbus.h"
+#include "ntc_storage.h"
 
 #include <string.h>
 #include <zephyr/kernel.h>
@@ -18,6 +19,7 @@
 
 /* UART device */
 static const struct device *uart_dev = NULL;
+
 
 /* Ring buffer for ISR/thread communication */
 #define UART_RX_RINGBUF_SIZE 512
@@ -155,13 +157,13 @@ void uart_protocol_process_byte(uint8_t byte)
 			ctx->state = FRAME_STATE_WAIT_HEADER_2;
 			ctx->rx_timeout_start = now;
 			ctx->rx_count = 0;
-			printk("UART: Frame header 1 detected\r\n");
+			// printk("UART: Frame header 1 detected\r\n");
 		}
 		break;
 	case FRAME_STATE_WAIT_HEADER_2:
 		if (byte == UART_FRAME_HEADER_2) {
 			ctx->state = FRAME_STATE_WAIT_CMD;
-			printk("UART: Frame header 2 detected\r\n");
+			// printk("UART: Frame header 2 detected\r\n");
 		} else {
 			ctx->state = FRAME_STATE_WAIT_HEADER_1;
 		}
@@ -244,9 +246,10 @@ typedef int (*cmd_handler_t)(const uint8_t *data, uint8_t len, uint8_t *resp_dat
 /**
  * @brief Handle SET_PARAM command (0x01)
  *
- * Data format: param_type(1) + channel(1 if has_channel) + value(4)
- * - For channel-specific params (0x00-0x17, 0x1A-0x21): len = 6 (param_type + channel + value)
- * - For non-channel params (0x18-0x19): len = 5 (param_type + value)
+ * Data format: param_type(1) + value(4) = 5 bytes
+ * - All parameters use the same format: param_type(1) + value(4)
+ * - Channel information is encoded in param_type (0x00-0x17, 0x1A-0x21)
+ * - Non-channel params: 0x18-0x19
  */
 static int handle_set_param(const uint8_t *data, uint8_t len, uint8_t *resp_data, uint8_t *resp_len)
 {
@@ -266,23 +269,17 @@ static int handle_set_param(const uint8_t *data, uint8_t len, uint8_t *resp_data
 		return -1;
 	}
 	
-	/* Determine if parameter requires channel number */
-	bool has_channel = (param_type <= UART_PARAM_TYPE_CH7_REF_VOLT) ||
-			   (param_type >= UART_PARAM_TYPE_CH0_NTC_IDX && param_type <= UART_PARAM_TYPE_CH7_NTC_IDX);
-	
-	/* Validate data length */
-	uint8_t expected_len = has_channel ? 6 : 5; /* param_type(1) + channel(1 if has_channel) + value(4) */
-	if (len != expected_len) {
+	/* Validate data length - all parameters use 5 bytes: param_type(1) + value(4) */
+	if (len != 5) {
 		resp_data[0] = UART_STATUS_PARAM_ERROR;
 		resp_data[1] = param_type;
 		*resp_len = 2;
 		return -1;
 	}
 	
-	/* Parse value (skip param_type and channel if present) */
+	/* Parse value (skip param_type) */
 	int32_t value;
-	uint8_t value_offset = has_channel ? 2 : 1; /* Skip param_type(1) + channel(1 if has_channel) */
-	memcpy(&value, &data[value_offset], 4);
+	memcpy(&value, &data[1], 4);
 	
 	/* Store parameter value */
 	if (parameter_set_value(param_type, value) != 0) {
@@ -319,15 +316,21 @@ static int handle_set_param(const uint8_t *data, uint8_t len, uint8_t *resp_data
 /**
  * @brief Handle GET_PARAM command (0x02)
  *
- * Response format: status(1) + channel(1 if has_channel) + value(4)
- * - For channel-specific params (0x00-0x17, 0x1A-0x21): len = 6 (status + channel + value)
- * - For non-channel params (0x18-0x19): len = 5 (status + value)
+ * Response format: status(1) + paramType(1) + value(4) = 6 bytes
+ * - Always returns 6 bytes for consistent format
+ * - paramType: the requested parameter type (echoed back)
+ * - value: 32-bit signed integer value
  */
 static int handle_get_param(const uint8_t *data, uint8_t len, uint8_t *resp_data, uint8_t *resp_len)
 {
 	if (len != 1) {
 		resp_data[0] = UART_STATUS_PARAM_ERROR;
-		*resp_len = 1;
+		resp_data[1] = 0x00;
+		resp_data[2] = 0x00;
+		resp_data[3] = 0x00;
+		resp_data[4] = 0x00;
+		resp_data[5] = 0x00;
+		*resp_len = 6;
 		return -1;
 	}
 	uint8_t param_type = data[0];
@@ -335,41 +338,24 @@ static int handle_get_param(const uint8_t *data, uint8_t len, uint8_t *resp_data
 	/* Validate parameter type range */
 	if (param_type >= PARAM_TYPE_MAX) {
 		resp_data[0] = UART_STATUS_PARAM_ERROR;
-		*resp_len = 1;
+		resp_data[1] = param_type;
+		resp_data[2] = 0x00;
+		resp_data[3] = 0x00;
+		resp_data[4] = 0x00;
+		resp_data[5] = 0x00;
+		*resp_len = 6;
 		return -1;
 	}
-	
-	/* Determine if parameter requires channel number */
-	bool has_channel = (param_type <= UART_PARAM_TYPE_CH7_REF_VOLT) ||
-			   (param_type >= UART_PARAM_TYPE_CH0_NTC_IDX && param_type <= UART_PARAM_TYPE_CH7_NTC_IDX);
 	
 	/* Get parameter value */
 	int32_t value = parameter_get_value(param_type);
 	
-	/* Build response */
+	/* Build response: [status, paramType, value] */
 	resp_data[0] = UART_STATUS_SUCCESS;
-	uint8_t resp_pos = 1;
+	resp_data[1] = param_type; /* Echo back the parameter type */
+	memcpy(&resp_data[2], &value, 4);
 	
-	if (has_channel) {
-		/* Extract channel number from parameter type */
-		uint8_t channel;
-		if (param_type <= UART_PARAM_TYPE_CH7_TEMP) {
-			channel = param_type - UART_PARAM_TYPE_CH0_TEMP;
-		} else if (param_type <= UART_PARAM_TYPE_CH7_RES) {
-			channel = param_type - UART_PARAM_TYPE_CH0_RES;
-		} else if (param_type <= UART_PARAM_TYPE_CH7_REF_VOLT) {
-			channel = param_type - UART_PARAM_TYPE_CH0_REF_VOLT;
-		} else {
-			channel = param_type - UART_PARAM_TYPE_CH0_NTC_IDX;
-		}
-		resp_data[resp_pos++] = channel;
-	}
-	
-	/* Copy value */
-	memcpy(&resp_data[resp_pos], &value, 4);
-	resp_pos += 4;
-	
-	*resp_len = resp_pos;
+	*resp_len = 6;
 	return 0;
 }
 
@@ -390,13 +376,7 @@ static int handle_file_start(const uint8_t *data, uint8_t len, uint8_t *resp_dat
 		*resp_len = 3;
 		return -1;
 	}
-	if (g_protocol_ctx.file_transfer.in_progress) {
-		resp_data[0] = UART_STATUS_DEVICE_BUSY;
-		resp_data[1] = data[0];
-		resp_data[2] = data[1];
-		*resp_len = 3;
-		return -1;
-	}
+
 	uint8_t file_type = data[0];
 	uint8_t file_id = data[1];
 	uint32_t file_size;
@@ -417,6 +397,7 @@ static int handle_file_start(const uint8_t *data, uint8_t len, uint8_t *resp_dat
 	g_protocol_ctx.file_transfer.file_id = file_id;
 	g_protocol_ctx.file_transfer.file_size = file_size;
 	g_protocol_ctx.file_transfer.received_size = 0;
+	g_protocol_ctx.file_transfer.crc32 = 0xFFFFFFFF; /* Initialize CRC32 */
 	resp_data[0] = UART_STATUS_SUCCESS;
 	resp_data[1] = file_type;
 	resp_data[2] = file_id;
@@ -428,6 +409,7 @@ static int handle_file_start(const uint8_t *data, uint8_t len, uint8_t *resp_dat
 		.data.file_start.file_id = file_id,
 		.data.file_start.file_size = file_size,
 	};
+	storage_file_delete(file_id, file_size);
 	zbus_chan_pub(&statemachine_msg_chan, &sm_msg, K_MSEC(100));
 	return 0;
 }
@@ -443,19 +425,14 @@ static int handle_file_start(const uint8_t *data, uint8_t len, uint8_t *resp_dat
  * Since host waits for response before sending next packet, this is acceptable.
  */
 static int handle_file_data(const uint8_t *data, uint8_t len, uint8_t *resp_data, uint8_t *resp_len)
-{
+{	
 	if (len < 4) {
 		resp_data[0] = UART_STATUS_PARAM_ERROR;
 		memset(&resp_data[1], 0, 4);
 		*resp_len = 5;
 		return -1;
 	}
-	if (!g_protocol_ctx.file_transfer.in_progress) {
-		resp_data[0] = UART_STATUS_PARAM_ERROR;
-		memset(&resp_data[1], 0, 4);
-		*resp_len = 5;
-		return -1;
-	}
+	
 	uint32_t offset;
 	memcpy(&offset, data, 4);
 	uint8_t file_data_len = len - 4;
@@ -471,25 +448,44 @@ static int handle_file_data(const uint8_t *data, uint8_t len, uint8_t *resp_data
 		*resp_len = 5;
 		return -1;
 	}
+	/* Check offset continuity: offset must equal received_size (no gaps allowed) */
+	if (offset != g_protocol_ctx.file_transfer.received_size) {
+		resp_data[0] = UART_STATUS_OFFSET_ERROR;
+		memcpy(&resp_data[1], &offset, 4);
+		*resp_len = 5;
+		return -1;
+	}
 	if (offset + file_data_len > g_protocol_ctx.file_transfer.file_size) {
 		resp_data[0] = UART_STATUS_OFFSET_ERROR;
 		memcpy(&resp_data[1], &offset, 4);
 		*resp_len = 5;
 		return -1;
 	}
+	// printk("UART: FILE_DATA command received, offset=%d, file_data_len=%d\r\n", offset, file_data_len);
 	const uint8_t *file_data = &data[4];
 	int ret = 0;
-	ARG_UNUSED(file_data); /* Will be used when storage functions are implemented */
 	if (g_protocol_ctx.file_transfer.file_type == UART_FILE_TYPE_NTC_TABLE) {
-		/* TODO: Write NTC table data to storage synchronously */
-		/* ret = ntc_storage_write_table_data(g_protocol_ctx.file_transfer.file_id, */
-		/*                                   offset, file_data, file_data_len); */
-		ret = 0; /* Temporary: return success for testing */
+		/* Write NTC table data to storage synchronously */
+		ret = storage_file_write(g_protocol_ctx.file_transfer.file_id,
+					 offset, file_data_len, file_data);
+		if (ret != 0) {
+			printk("UART: Failed to write NTC table data, offset=%d, len=%d, ret=%d\r\n",
+			       offset, file_data_len, ret);
+		} else {
+			/* Update CRC32 incrementally during data reception */
+			uint32_t crc_before = g_protocol_ctx.file_transfer.crc32;
+			g_protocol_ctx.file_transfer.crc32 = storage_update_crc32(
+				g_protocol_ctx.file_transfer.crc32, file_data, file_data_len);
+			printk("UART: FILE_DATA - offset=%u, len=%u, crc_before=0x%08X, crc_after=0x%08X\r\n",
+			       offset, file_data_len, crc_before, g_protocol_ctx.file_transfer.crc32);
+		}
 	} else if (g_protocol_ctx.file_transfer.file_type == UART_FILE_TYPE_FIRMWARE) {
 		/* TODO: Write firmware data to flash/update area synchronously */
 		/* ret = firmware_storage_write(offset, file_data, file_data_len); */
+		// printk("UART: Writing firmware data to storage, offset=%d, file_data_len=%d\r\n", offset, file_data_len);
 		ret = 0; /* Temporary: return success for testing */
 	} else {
+		printk("UART: Unsupported file type: 0x%02X\r\n", g_protocol_ctx.file_transfer.file_type);
 		resp_data[0] = UART_STATUS_PARAM_ERROR;
 		memset(&resp_data[1], 0, 4);
 		*resp_len = 5;
@@ -502,6 +498,9 @@ static int handle_file_data(const uint8_t *data, uint8_t len, uint8_t *resp_data
 		return ret;
 	}
 	g_protocol_ctx.file_transfer.received_size = offset + file_data_len;
+	printk("UART: FILE_DATA - received_size=%u, file_size=%u\r\n",
+	       g_protocol_ctx.file_transfer.received_size,
+	       g_protocol_ctx.file_transfer.file_size);
 	resp_data[0] = UART_STATUS_SUCCESS;
 	memcpy(&resp_data[1], &offset, 4);
 	*resp_len = 5;
@@ -534,10 +533,21 @@ static int handle_file_end(const uint8_t *data, uint8_t len, uint8_t *resp_data,
 	}
 	int ret = 0;
 	if (g_protocol_ctx.file_transfer.file_type == UART_FILE_TYPE_NTC_TABLE) {
-		/* TODO: Finalize NTC table storage (update metadata, validate checksum, etc.) */
-		/* uint8_t file_id = g_protocol_ctx.file_transfer.file_id; */
-		/* ret = ntc_storage_finalize_table(file_id); */
-		ret = 0; /* Temporary: return success for testing */
+		/* Finalize NTC table storage (update header with CRC32 and data_length) */
+		uint8_t file_id = g_protocol_ctx.file_transfer.file_id;
+		uint32_t file_size = g_protocol_ctx.file_transfer.file_size;
+		/* Use pre-calculated CRC32 (finalize by inverting) */
+		uint32_t final_crc32 = ~g_protocol_ctx.file_transfer.crc32;
+		printk("UART: FILE_END - crc32 before invert=0x%08X, final_crc32=0x%08X, file_size=%u\r\n",
+		       g_protocol_ctx.file_transfer.crc32, final_crc32, file_size);
+		ret = storage_file_update_header(file_id, file_size, final_crc32);
+		if (ret != 0) {
+			printk("UART: Failed to update NTC table header, file_id=%d, size=%d, ret=%d\r\n",
+			       file_id, file_size, ret);
+		} else {
+			printk("UART: NTC table saved successfully, file_id=%d, size=%d, crc32=0x%08X\r\n",
+			       file_id, file_size, final_crc32);
+		}
 	} else if (g_protocol_ctx.file_transfer.file_type == UART_FILE_TYPE_FIRMWARE) {
 		/* TODO: Finalize firmware storage (validate, prepare for update, etc.) */
 		/* ret = firmware_storage_finalize(); */
@@ -631,11 +641,11 @@ static void process_complete_frame(struct uart_frame *frame)
 	int ret = -1;
 	for (size_t i = 0; i < ARRAY_SIZE(cmd_table); i++) {
 		if (cmd_table[i].cmd == frame->cmd) {
-			printk("UART: Processing cmd=0x%02X\r\n", frame->cmd);
+			// printk("UART: Processing cmd=0x%02X\r\n", frame->cmd);
 			ret = cmd_table[i].handler(frame->data, frame->data_len, g_resp_data, &resp_len);
 			if (ret == 0 && resp_len > 0) {
 				uint8_t resp_cmd = frame->cmd | 0x80;
-				printk("UART: Sending response cmd=0x%02X, len=%d\r\n", resp_cmd, resp_len);
+				// printk("UART: Sending response cmd=0x%02X, len=%d\r\n", resp_cmd, resp_len);
 				uart_protocol_send_response(resp_cmd, g_resp_data, resp_len);
 				/* Yield CPU after sending response to allow higher priority threads */
 				k_yield();
@@ -677,10 +687,10 @@ static void uart_protocol_thread_func(void *arg1, void *arg2, void *arg3)
 			if (bytes_read > 0) {
 				uart_protocol_process_byte(byte);
 				if (ctx->state == FRAME_STATE_COMPLETE) {
-					printk("UART: Frame complete, cmd=0x%02X, len=%d\r\n",
-					       ctx->rx_frame.cmd, ctx->rx_frame.data_len);
+					// printk("UART: Frame complete, cmd=0x%02X, len=%d\r\n",
+					//        ctx->rx_frame.cmd, ctx->rx_frame.data_len);
 					process_complete_frame(&ctx->rx_frame);
-					printk("UART: Frame processed\r\n");
+					// printk("UART: Frame processed\r\n");
 					ctx->state = FRAME_STATE_WAIT_HEADER_1;
 					ctx->rx_count = 0;
 				}

@@ -1,0 +1,10 @@
+node_modules/
+dist/
+build/
+*.log
+data/*.csv
+.DS_Store
+*.swp
+*.swo
+*~
+

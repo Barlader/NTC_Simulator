@@ -170,22 +170,177 @@ const onLog = (message, type = 'info') => {
   }
 };
 
+// 只刷新NTC表索引参数
+const refreshNtcTableIndices = async () => {
+  if (!isConnected.value || !protocol.isAvailable || !electron.isElectron) {
+    return;
+  }
+  try {
+    const PROTOCOL = protocol.PROTOCOL;
+    const ProtocolHelper = protocol.ProtocolHelper;
+    if (!PROTOCOL || !ProtocolHelper) {
+      return;
+    }
+    
+    const maxChannels = channelCount.value > 0 ? channelCount.value : 8;
+    for (let ch = 0; ch < maxChannels; ch++) {
+      try {
+        const ntcIdxType = PROTOCOL.PARAM_TYPE_CH0_NTC_IDX + ch;
+        const data = Buffer.from([ntcIdxType]);
+        const response = await protocol.sendCommand(PROTOCOL.CMD_GET_PARAM, data, 300, electron);
+        const parsed = ProtocolHelper.parseGetParamResponse(response.data);
+        if (parsed && parsed.status === PROTOCOL.STATUS_SUCCESS) {
+          // 更新store中的NTC表索引
+          if (!store.channelData[ch]) {
+            store.channelData[ch] = {};
+          }
+          store.channelData[ch].ntcIdx = parsed.value;
+        }
+      } catch (error) {
+        console.warn(`获取通道 ${ch} 的NTC表索引失败:`, error);
+      }
+    }
+  } catch (error) {
+    console.error('刷新NTC表索引失败:', error);
+  }
+};
+
 const refreshAll = async () => {
   if (!isConnected.value || !protocol.isAvailable || !electron.isElectron) {
     console.warn('设备未连接或协议不可用');
     return;
   }
   try {
-    // 先获取SNCode，确定通道数
+    // 按顺序获取参数：
+    // 1. 先获取SNCode，确定通道数
     await refreshSnCode();
-    // 然后根据通道数刷新所有通道参数
+    
+    // 2. 获取NTC表索引参数
     if (channelCount.value > 0) {
+      await refreshNtcTableIndices();
+      
+      // 3. 加载所有通道的NTC表
+      await loadAllNtcTables();
+      
+      // 4. 最后获取其他所有参数
       await protocol.refreshAllParams(electron, onLog, channelCount.value);
     } else {
       console.warn('通道数未确定，无法刷新参数');
     }
   } catch (error) {
     console.error('刷新所有参数失败:', error);
+  }
+};
+
+const loadAllNtcTables = async () => {
+  if (!isConnected.value || !protocol.isAvailable || !electron.isElectron) {
+    return;
+  }
+  try {
+    const maxChannels = channelCount.value > 0 ? channelCount.value : 8;
+    const loadedTables = new Set(); // 记录已加载的表ID，避免重复加载
+    let needLoad = false; // 标记是否需要从设备加载
+    
+    // 第一遍检查：确定哪些表需要加载
+    for (let ch = 0; ch < maxChannels; ch++) {
+      const channelData = store.channelData[ch];
+      if (!channelData || channelData.ntcIdx === null || channelData.ntcIdx === undefined) {
+        continue;
+      }
+      
+      const ntcTableId = channelData.ntcIdx;
+      const cacheKey = `${ch}_${ntcTableId}`;
+      
+      // 如果已经加载过这个表，跳过
+      if (store.ntcTableCache[cacheKey]) {
+        continue;
+      }
+      
+      // 如果这个表ID已经被其他通道加载过，直接复用
+      if (loadedTables.has(ntcTableId)) {
+        // 查找已加载的表数据
+        for (let otherCh = 0; otherCh < ch; otherCh++) {
+          const otherKey = `${otherCh}_${ntcTableId}`;
+          if (store.ntcTableCache[otherKey]) {
+            store.ntcTableCache[cacheKey] = store.ntcTableCache[otherKey];
+            break;
+          }
+        }
+        continue;
+      }
+      
+      // 标记需要加载
+      needLoad = true;
+      loadedTables.add(ntcTableId);
+    }
+    
+    // 如果所有表都已经在缓存中，直接返回
+    if (!needLoad) {
+      console.log('所有NTC表已在缓存中，跳过加载');
+      return;
+    }
+    
+    // 第二遍：只加载缺失的表
+    for (let ch = 0; ch < maxChannels; ch++) {
+      const channelData = store.channelData[ch];
+      if (!channelData || channelData.ntcIdx === null || channelData.ntcIdx === undefined) {
+        continue;
+      }
+      
+      const ntcTableId = channelData.ntcIdx;
+      const cacheKey = `${ch}_${ntcTableId}`;
+      
+      // 如果已经加载过这个表，跳过
+      if (store.ntcTableCache[cacheKey]) {
+        continue;
+      }
+      
+      // 如果这个表ID已经被其他通道加载过，直接复用
+      let foundInCache = false;
+      for (let otherCh = 0; otherCh < maxChannels; otherCh++) {
+        if (otherCh === ch) continue;
+        const otherChannelData = store.channelData[otherCh];
+        if (otherChannelData && otherChannelData.ntcIdx === ntcTableId) {
+          const otherKey = `${otherCh}_${ntcTableId}`;
+          if (store.ntcTableCache[otherKey]) {
+            store.ntcTableCache[cacheKey] = store.ntcTableCache[otherKey];
+            foundInCache = true;
+            break;
+          }
+        }
+      }
+      if (foundInCache) {
+        continue;
+      }
+      
+      // 只加载不在缓存中的表
+      try {
+        console.log(`加载通道 ${ch} 的NTC表 ${ntcTableId}...`);
+        const result = await protocol.readNtcTable(ntcTableId, electron, (progress, status) => {
+          if (progress % 20 === 0) {
+            console.log(`通道 ${ch} NTC表 ${ntcTableId}: ${progress}% - ${status}`);
+          }
+        });
+        
+        if (result && result.fileData) {
+          // 为所有使用该表的通道设置缓存
+          for (let cacheCh = 0; cacheCh < maxChannels; cacheCh++) {
+            const cacheChannelData = store.channelData[cacheCh];
+            if (cacheChannelData && cacheChannelData.ntcIdx === ntcTableId) {
+              const cacheChKey = `${cacheCh}_${ntcTableId}`;
+              if (!store.ntcTableCache[cacheChKey]) {
+                store.ntcTableCache[cacheChKey] = result.fileData;
+              }
+            }
+          }
+          console.log(`NTC表 ${ntcTableId} 加载成功，大小: ${result.fileSize} 字节`);
+        }
+      } catch (error) {
+        console.warn(`加载通道 ${ch} 的NTC表 ${ntcTableId} 失败:`, error.message);
+      }
+    }
+  } catch (error) {
+    console.error('加载NTC表失败:', error);
   }
 };
 
@@ -405,22 +560,44 @@ const saveParams = async () => {
   }
 };
 
-// 监听连接状态，连接后立即获取SNCode
-watch(isConnected, async (newVal) => {
-  if (newVal) {
-    // 连接后先获取SNCode，确定通道数
+// 监听连接状态，连接后按顺序获取参数
+watch(isConnected, async (newVal, oldVal) => {
+  // 只在连接状态真正变化时执行，避免组件重新创建时重复执行
+  if (newVal && newVal !== oldVal) {
+    // 按顺序获取参数：
+    // 1. 先获取SNCode，确定通道数
     await refreshSnCode();
-  } else {
-    // 断开连接时重置SNCode
+    
+    // 2. 获取NTC表索引参数（只获取NTC表索引，不获取其他参数）
+    if (channelCount.value > 0) {
+      await refreshNtcTableIndices();
+      
+      // 3. 加载所有通道的NTC表（如果缓存中已有则跳过）
+      await loadAllNtcTables();
+      
+      // 4. 最后获取其他所有参数
+      await protocol.refreshAllParams(electron, onLog, channelCount.value);
+    }
+  } else if (!newVal && newVal !== oldVal) {
+    // 断开连接时重置SNCode和NTC表缓存
     snCode.value = 0;
     snCodeDisplay.value = '0x00000000';
+    store.ntcTableCache = {};
   }
-}, { immediate: true });
+});
 
-// 组件挂载时如果已连接，刷新SNCode
+// 组件挂载时如果已连接且缓存为空，才加载数据
 onMounted(async () => {
   if (isConnected.value) {
-    await refreshSnCode();
+    // 如果SNCode未获取，先获取SNCode
+    if (snCode.value === 0) {
+      await refreshSnCode();
+    }
+    // 如果NTC表缓存为空，才加载NTC表
+    if (channelCount.value > 0 && Object.keys(store.ntcTableCache || {}).length === 0) {
+      await refreshNtcTableIndices();
+      await loadAllNtcTables();
+    }
   }
 });
 

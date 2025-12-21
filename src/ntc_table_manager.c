@@ -8,6 +8,7 @@
 #include "parameter.h"
 #include <zephyr/kernel.h>
 #include <zephyr/sys/printk.h>
+#include <zephyr/sys/byteorder.h>
 
 /* Global static buffers for NTC table data (one per channel) */
 static uint8_t g_ntc_table_buf[NTC_CHANNEL_COUNT][NTC_TABLE_DATA_BUF_SIZE];
@@ -88,6 +89,42 @@ static int load_ntc_table_for_channel(uint8_t channel)
 			g_ntc_table_loaded[channel] = NTC_TABLE_INVALID_IDX;
 			return ret;
 		}
+		/* Validate BIN file format according to CSV转BIN文件规则.md */
+		if (header.data_length < 18) {
+			printk("Channel %d: NTC table %d data too short (%u < 18 bytes)\r\n",
+			       channel, ntc_idx, header.data_length);
+			g_ntc_table_loaded[channel] = NTC_TABLE_INVALID_IDX;
+			return STORAGE_ERR_RANGE;
+		}
+		/* Check magic_code (0xAA55) at offset 0x00 */
+		uint16_t magic = sys_get_le16(&g_ntc_table_buf[channel][0]);
+		if (magic != 0xAA55) {
+			printk("Channel %d: NTC table %d invalid magic code (0x%04X != 0xAA55)\r\n",
+			       channel, ntc_idx, magic);
+			g_ntc_table_loaded[channel] = NTC_TABLE_INVALID_IDX;
+			return STORAGE_ERR_INVALID;
+		}
+		/* Read start_temp (int16_t) at offset 0x0E (14) */
+		int16_t start_temp = (int16_t)sys_get_le16(&g_ntc_table_buf[channel][14]);
+		/* Read step_sum (int16_t) at offset 0x10 (16) */
+		int16_t step_sum = (int16_t)sys_get_le16(&g_ntc_table_buf[channel][16]);
+		/* Validate step_sum range */
+		if (step_sum <= 0 || step_sum > 32767) {
+			printk("Channel %d: NTC table %d invalid step_sum (%d)\r\n",
+			       channel, ntc_idx, step_sum);
+			g_ntc_table_loaded[channel] = NTC_TABLE_INVALID_IDX;
+			return STORAGE_ERR_RANGE;
+		}
+		/* Validate data length: should be 18 + 4 * step_sum */
+		uint32_t expected_length = 18 + (4 * (uint32_t)step_sum);
+		if (header.data_length < expected_length) {
+			printk("Channel %d: NTC table %d data length mismatch (%u < %u)\r\n",
+			       channel, ntc_idx, header.data_length, expected_length);
+			g_ntc_table_loaded[channel] = NTC_TABLE_INVALID_IDX;
+			return STORAGE_ERR_RANGE;
+		}
+		printk("Channel %d: NTC table %d format validated (start_temp=%d, step_sum=%d)\r\n",
+		       channel, ntc_idx, start_temp, step_sum);
 	}
 	/* Store header and mark as loaded */
 	g_ntc_table_header[channel] = header;

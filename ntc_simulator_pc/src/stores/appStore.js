@@ -16,6 +16,8 @@ const state = reactive({
   showDebug: false,
   // 设备通道数（根据SNCode确定）
   channelCount: 0,
+  // NTC表数据缓存 (channel -> ntcTableId -> Buffer)
+  ntcTableCache: {},
 });
 
 // 初始化通道数据

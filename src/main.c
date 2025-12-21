@@ -23,10 +23,12 @@
 #include "st7735s.h"
 #include "uart_protocol.h"
 #include "mcp4728_task.h"
+#include "mcp4728_zbus.h"
 #include "statemachine_task.h"
 #include "ntc_storage.h"
 #include "parameter.h"
 #include "ntc_table_manager.h"
+#include <zephyr/zbus/zbus.h>
 
 static const struct device *clk = DEVICE_DT_GET(DT_NODELABEL(rcc));
 static const struct device *i2c_dev = DEVICE_DT_GET(DT_ALIAS(my_i2c_bus));
@@ -226,13 +228,23 @@ static int load_parameters_from_storage(void)
 		/* Debug: Print first few parameter values */
 		printk("Debug: First 4 params: %d, %d, %d, %d\r\n",
 		       param_array[0], param_array[1], param_array[2], param_array[3]);
+		/* Validate loaded parameters and set defaults for invalid ones */
+		if (parameter_get_value(PARAM_TYPE_SYS_REF_VOLT) <= 0) {
+			printk("Warning: sys_ref_volt is invalid, setting to default 2048 mV (2.048V)\r\n");
+			parameter_set_value(PARAM_TYPE_SYS_REF_VOLT, 2048);
+		}
 		return 0;
 	}
 	if (ret != 0) {
 		printk("Warning: Failed to load parameters from storage, ret=%d\r\n", ret);
+		/* Set default values when loading fails */
+		printk("Setting default parameter values\r\n");
+		parameter_set_value(PARAM_TYPE_SYS_REF_VOLT, 2048); /* Default: 2.048V = 2048mV (MCP4728 reference voltage) */
 		return ret;
 	}
-	printk("Warning: No parameters found in storage\r\n");
+	printk("Warning: No parameters found in storage, using defaults\r\n");
+	/* Set default values when no parameters found */
+	parameter_set_value(PARAM_TYPE_SYS_REF_VOLT, 2048); /* Default: 2.048V = 2048mV (MCP4728 reference voltage) */
 	return -1;
 }
 
@@ -370,9 +382,15 @@ int main(void)
 
 	storage_init();
 	/* Load parameters from storage */
-	if (load_parameters_from_storage() != 0) {
-		printk("Warning: Failed to load parameters from storage\r\n");
-	}
+	load_parameters_from_storage(); /* Function now handles defaults internally */
+	/* Print some key parameters for debugging */
+	int32_t sys_ref_volt = parameter_get_value(PARAM_TYPE_SYS_REF_VOLT);
+	int32_t ch0_temp = parameter_get_value(PARAM_TYPE_CH0_TEMP);
+	int32_t ch0_ref_volt = parameter_get_value(PARAM_TYPE_CH0_REF_VOLT);
+	int32_t ch0_res = parameter_get_value(PARAM_TYPE_CH0_RES);
+	int32_t ch0_ntc_idx = parameter_get_value(PARAM_TYPE_CH0_NTC_IDX);
+	printk("Debug: sys_ref_volt=%d mV, ch0: temp=%d (0.1°C), ref_volt=%d mV, res=%d Ω, ntc_idx=%d\r\n",
+	       sys_ref_volt, ch0_temp, ch0_ref_volt, ch0_res, ch0_ntc_idx);
 	/* Initialize NTC table manager and load tables for all channels */
 	if (ntc_table_manager_init() != 0) {
 		printk("Warning: NTC table manager init failed\r\n");
@@ -382,6 +400,22 @@ int main(void)
 	if (mcp4728_task_init() != 0) {
 		printk("MCP4728 task init failed\r\n");
 		return -1;
+	}
+	
+	/* Wait a bit for task to be ready */
+	k_sleep(K_MSEC(100));
+	
+	/* Publish update message to initialize DAC output from parameters */
+	/* Update all 4 channels (MCP4728 has 4 channels: A, B, C, D) */
+	struct mcp4728_update_msg update_msg = {
+		.type = MCP4728_UPDATE_FROM_PARAM,
+		.data.channel_mask = 0x0F  /* Update all 4 channels: bit 0-3 */
+	};
+	ret = zbus_chan_pub(&mcp4728_update_chan, &update_msg, K_MSEC(500));
+	if (ret != 0) {
+		printk("Warning: Failed to publish MCP4728 update message on startup, ret=%d\r\n", ret);
+	} else {
+		printk("MCP4728 update message published on startup (all 4 channels)\r\n");
 	}
 
 	lcd_init();

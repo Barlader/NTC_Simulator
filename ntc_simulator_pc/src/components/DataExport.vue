@@ -24,6 +24,13 @@
       >
         {{ isExporting ? '导出中...' : '导出NTC表 (BIN)' }}
       </button>
+      <button 
+        @click="exportNtcTableToExcel" 
+        :disabled="isExporting || ntcTableId < 0 || ntcTableId > 9 || !exportedFileData"
+        class="btn btn-primary"
+      >
+        导出为Excel
+      </button>
     </div>
     <!-- 进度条 -->
     <div v-if="isExporting" class="mb-4">
@@ -194,6 +201,123 @@ const exportNtcTable = async () => {
         exportProgressText.value = '';
       }
     }, 2000);
+  }
+};
+
+/**
+ * 解析NTC表BIN文件并转换为Excel格式
+ * @param {Buffer} binData - NTC表BIN文件数据
+ * @returns {Object} Excel工作簿对象
+ */
+const parseNtcTableBin = (binData) => {
+  if (!binData || binData.length < 18) {
+    throw new Error('NTC表数据长度不足');
+  }
+  
+  // 检查magic code (0xAA55)
+  const magic = binData.readUInt16LE(0);
+  if (magic !== 0xAA55) {
+    throw new Error(`NTC表magic code无效: 0x${magic.toString(16)}`);
+  }
+  
+  // 读取表名称 (12 bytes, offset 2-13)
+  const nameBuffer = binData.slice(2, 14);
+  const tableName = nameBuffer.toString('utf8').replace(/\0/g, '').trim() || 'NTC_TABLE';
+  
+  // 读取start_temp和step_sum (little endian, int16_t)
+  const startTemp = binData.readInt16LE(14);
+  const stepSum = binData.readInt16LE(16);
+  
+  // 读取电阻值数组
+  const resistanceData = [];
+  const resistanceOffset = 18;
+  
+  for (let i = 0; i < stepSum; i++) {
+    const offset = resistanceOffset + (i * 4);
+    if (offset + 4 > binData.length) {
+      break;
+    }
+    const resistance = binData.readUInt32LE(offset);
+    const temperature = startTemp + i;
+    resistanceData.push({
+      '温度 (°C)': temperature,
+      '电阻值 (Ω)': resistance
+    });
+  }
+  
+  return {
+    tableName,
+    startTemp,
+    stepSum,
+    data: resistanceData
+  };
+};
+
+/**
+ * 导出NTC表为Excel文件
+ */
+const exportNtcTableToExcel = async () => {
+  if (!exportedFileData.value) {
+    exportStatus.value = '错误: 请先导出NTC表 (BIN)';
+    addDebugMessage('错误: 没有可用的NTC表数据', 'error');
+    return;
+  }
+  
+  try {
+    // 动态导入xlsx库
+    let XLSX;
+    try {
+      XLSX = await import('xlsx');
+    } catch (importError) {
+      exportStatus.value = '错误: xlsx库未安装，请运行 npm install xlsx';
+      addDebugMessage('错误: 无法导入xlsx库', 'error');
+      return;
+    }
+    
+    addDebugMessage('开始转换NTC表为Excel格式...', 'info');
+    
+    // 解析BIN文件
+    const parsed = parseNtcTableBin(exportedFileData.value);
+    
+    // 创建工作簿
+    const wb = XLSX.utils.book_new();
+    
+    // 创建数据工作表
+    const ws = XLSX.utils.json_to_sheet(parsed.data);
+    XLSX.utils.book_append_sheet(wb, ws, 'NTC表数据');
+    
+    // 创建信息工作表
+    const infoData = [
+      ['表名称', parsed.tableName],
+      ['起始温度 (°C)', parsed.startTemp],
+      ['数据点数', parsed.stepSum],
+      ['温度范围', `${parsed.startTemp}°C ~ ${parsed.startTemp + parsed.stepSum - 1}°C`]
+    ];
+    const infoWs = XLSX.utils.aoa_to_sheet(infoData);
+    XLSX.utils.book_append_sheet(wb, infoWs, '表信息');
+    
+    // 生成Excel文件
+    const excelBuffer = XLSX.write(wb, { type: 'array', bookType: 'xlsx' });
+    
+    // 保存文件
+    const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
+    const filename = `ntc_table_${ntcTableId.value}_${timestamp}.xlsx`;
+    
+    // 使用electron的saveBinary方法保存
+    const saveResult = await electron.saveBinary(Buffer.from(excelBuffer), filename);
+    
+    if (saveResult && saveResult.success) {
+      exportStatus.value = `Excel文件已成功导出到: data/${filename}`;
+      addDebugMessage(`Excel文件已保存: ${saveResult.filePath || filename}`, 'success');
+      addDebugMessage(`转换成功！包含 ${parsed.stepSum} 条数据`, 'success');
+    } else {
+      exportStatus.value = 'Excel文件保存失败';
+      addDebugMessage(`Excel文件保存失败: ${saveResult?.error || '未知错误'}`, 'error');
+    }
+  } catch (error) {
+    console.error('导出Excel失败:', error);
+    exportStatus.value = `导出Excel失败: ${error.message}`;
+    addDebugMessage(`导出Excel失败: ${error.message}`, 'error');
   }
 };
 </script>

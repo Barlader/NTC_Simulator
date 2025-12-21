@@ -43,7 +43,8 @@ static struct parameter_info param_table[PARAM_TYPE_MAX] = {
 	[PARAM_TYPE_CH7_REF_VOLT] = { 0 },
 	/* Backlight and system (0x18-0x19) - indices 24-25 */
 	[PARAM_TYPE_BACKLIGHT] = { 0 },
-	[PARAM_TYPE_SYS_REF_VOLT] = { 0 },
+	/* MCP4728 reference voltage: 2.048V = 2048mV */
+	[PARAM_TYPE_SYS_REF_VOLT] = { 2048 },
 	/* NTC table index parameters (0x1A-0x21) - indices 26-33 */
 	[PARAM_TYPE_CH0_NTC_IDX] = { 0 },
 	[PARAM_TYPE_CH1_NTC_IDX] = { 0 },

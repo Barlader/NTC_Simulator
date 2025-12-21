@@ -342,17 +342,22 @@ export function useProtocol(store = null, logger = null) {
       if (!channelData.value[channel]) {
         channelData.value[channel] = {};
       }
-      channelData.value[channel][type] = parsed.value;
+      // 温度参数需要从0.1°C单位转换为°C单位（例如：500 -> 50.0）
+      let displayValue = parsed.value;
+      if (type === 'temp') {
+        displayValue = parsed.value / 10.0;
+      }
+      channelData.value[channel][type] = displayValue;
       
       // 同步更新到全局 store
       if (store && store.channelData) {
         if (!store.channelData[channel]) {
           store.channelData[channel] = {};
         }
-        store.channelData[channel][type] = parsed.value;
+        store.channelData[channel][type] = displayValue;
       }
       
-      logDebug(`更新通道 ${channel} 参数 ${type} = ${parsed.value}`);
+      logDebug(`更新通道 ${channel} 参数 ${type} = ${displayValue}${type === 'temp' ? '°C' : ''}`);
     } else {
       logError(`获取参数失败: 状态码 0x${parsed.status.toString(16).padStart(2, '0')}`);
     }
@@ -411,9 +416,12 @@ export function useProtocol(store = null, logger = null) {
     }
 
     let paramCode;
+    let paramValue = value;
     switch (paramType) {
       case 'temp':
         paramCode = PROTOCOL.PARAM_TYPE_CH0_TEMP + channel;
+        // 温度参数需要转换为0.1°C单位（例如：50°C -> 500）
+        paramValue = Math.round(value * 10);
         break;
       case 'res':
         paramCode = PROTOCOL.PARAM_TYPE_CH0_RES + channel;
@@ -433,7 +441,7 @@ export function useProtocol(store = null, logger = null) {
     // 使用 Int32 格式写入值（与原代码保持一致）
     const data = Buffer.alloc(5);
     data[0] = paramCode;
-    data.writeInt32LE(Math.round(value), 1);
+    data.writeInt32LE(Math.round(paramValue), 1);
 
     await sendCommandWithRetry(PROTOCOL.CMD_SET_PARAM, data, 300, 3, electron);
     await new Promise(resolve => setTimeout(resolve, requestDelay));

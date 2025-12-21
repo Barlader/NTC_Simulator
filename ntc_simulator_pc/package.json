@@ -36,7 +36,8 @@
   "dependencies": {
     "chart.js": "^4.4.8",
     "serialport": "^13.0.0",
-    "vue": "^3.3.4"
+    "vue": "^3.3.4",
+    "xlsx": "^0.18.5"
   }
 }
 

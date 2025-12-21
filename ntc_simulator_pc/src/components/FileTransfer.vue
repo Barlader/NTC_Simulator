@@ -293,6 +293,11 @@ const startTransfer = async () => {
     if (result.success) {
       transferProgress.value = 100;
       transferStatus.value = '文件传输成功！';
+      
+      // 如果是NTC表文件，更新缓存并重新计算电压
+      if (protocolFileType === protocol.PROTOCOL.FILE_TYPE_NTC_TABLE) {
+        await updateNtcTableCache(id, fileBuffer);
+      }
     }
   } catch (error) {
     console.error('文件传输失败:', error);
@@ -334,5 +339,58 @@ function readFileAsBuffer(file) {
     reader.readAsArrayBuffer(file);
   });
 }
+
+/**
+ * 更新NTC表缓存并触发电压重新计算
+ * @param {number} ntcTableId - NTC表ID (0-9)
+ * @param {Buffer} ntcTableData - NTC表数据
+ */
+const updateNtcTableCache = async (ntcTableId, ntcTableData) => {
+  try {
+    console.log(`更新NTC表 ${ntcTableId} 的缓存...`);
+    
+    // 确保ntcTableCache存在
+    if (!store.ntcTableCache) {
+      store.ntcTableCache = {};
+    }
+    
+    // 更新所有使用该NTC表的通道的缓存
+    const maxChannels = store.channelCount > 0 ? store.channelCount : 8;
+    let updatedChannels = [];
+    
+    for (let ch = 0; ch < maxChannels; ch++) {
+      const channelData = store.channelData[ch];
+      if (channelData && channelData.ntcIdx === ntcTableId) {
+        const cacheKey = `${ch}_${ntcTableId}`;
+        // 使用Vue的响应式更新方式
+        store.ntcTableCache[cacheKey] = Buffer.from(ntcTableData); // 创建新的Buffer副本
+        updatedChannels.push(ch);
+        console.log(`通道 ${ch} 的NTC表 ${ntcTableId} 缓存已更新`);
+      }
+    }
+    
+    // 同时更新所有可能使用该表的通道（即使当前没有设置ntcIdx，也预先缓存）
+    // 这样可以确保后续切换NTC表索引时能立即使用
+    for (let ch = 0; ch < maxChannels; ch++) {
+      const cacheKey = `${ch}_${ntcTableId}`;
+      if (!store.ntcTableCache[cacheKey]) {
+        store.ntcTableCache[cacheKey] = Buffer.from(ntcTableData);
+      }
+    }
+    
+    if (updatedChannels.length > 0) {
+      console.log(`已更新 ${updatedChannels.length} 个通道的NTC表缓存: 通道 ${updatedChannels.join(', ')}`);
+      transferStatus.value += ` 已更新 ${updatedChannels.length} 个通道的NTC表缓存`;
+    } else {
+      console.log(`NTC表 ${ntcTableId} 缓存已更新（当前没有通道使用，但已预缓存）`);
+      transferStatus.value += ` NTC表缓存已更新`;
+    }
+    
+    // 由于Vue 3的响应式系统，缓存更新后，ChannelCard的watch会自动触发重新计算
+  } catch (error) {
+    console.error(`更新NTC表缓存失败:`, error);
+    transferStatus.value += ` (警告: 更新缓存失败)`;
+  }
+};
 </script>
 

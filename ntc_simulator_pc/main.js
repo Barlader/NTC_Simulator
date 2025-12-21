@@ -117,6 +117,15 @@ ipcMain.handle('open-port', async (event, { port, baudRate }) => {
                 } else {
                     // Initialize protocol parser
                     protocolParser = new ProtocolParser();
+                    
+                    // Set up ASCII character handler
+                    protocolParser.onAsciiChar = (asciiString) => {
+                        // Send ASCII characters to renderer process
+                        if (mainWindow && !mainWindow.isDestroyed()) {
+                            mainWindow.webContents.send('serial-ascii', asciiString);
+                        }
+                    };
+                    
                     protocolParser.onFrameReceived = (frame) => {
                         // Convert Buffer to Array for IPC serialization
                         // Buffer objects need to be converted for IPC transmission
@@ -238,8 +247,11 @@ ipcMain.handle('open-port', async (event, { port, baudRate }) => {
 
                     serialPort.on('close', () => {
                         console.log('Serial port closed');
+                        if (protocolParser) {
+                            protocolParser.destroy();
+                            protocolParser = null;
+                        }
                         mainWindow.webContents.send('serial-closed');
-                        protocolParser = null;
                     });
 
                     resolve('Port opened successfully');
@@ -263,7 +275,10 @@ ipcMain.handle('close-port', async () => {
                     if (err) {
                         reject(err.message);
                     } else {
-                        protocolParser = null;
+                        if (protocolParser) {
+                            protocolParser.destroy();
+                            protocolParser = null;
+                        }
                         resolve('Port closed successfully');
                     }
                 });
@@ -415,6 +430,10 @@ app.on('activate', () => {
 
 // Cleanup on exit
 app.on('before-quit', () => {
+    if (protocolParser) {
+        protocolParser.destroy();
+        protocolParser = null;
+    }
     if (serialPort && serialPort.isOpen) {
         serialPort.close();
     }

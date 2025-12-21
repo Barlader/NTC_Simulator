@@ -35,6 +35,7 @@
 #define UART_CMD_GET_NTC_TABLE_DATA	0x08
 #define UART_CMD_GET_NTC_TABLE_END	0x09
 #define UART_CMD_SAVE_PARAM		0x0A
+#define UART_CMD_UPDATE_DAC_FROM_PARAM	0x0B
 
 /* Command codes: Response from device to host */
 #define UART_CMD_RESP_SET_PARAM		0x81
@@ -47,6 +48,7 @@
 #define UART_CMD_RESP_GET_NTC_TABLE_DATA	0x88
 #define UART_CMD_RESP_GET_NTC_TABLE_END	0x89
 #define UART_CMD_RESP_SAVE_PARAM		0x8A
+#define UART_CMD_RESP_UPDATE_DAC_FROM_PARAM	0x8B
 
 /* Parameter types */
 /* Temperature (0x00-0x07) */

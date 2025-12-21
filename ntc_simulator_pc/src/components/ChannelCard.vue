@@ -20,45 +20,45 @@
       </select>
     </div>
     <div class="card-body p-4">
+      <div class="mb-4">
+        <button 
+          @click="setAllParams" 
+          class="btn btn-success btn-sm w-full"
+          :disabled="!isConnected || isSetting"
+        >
+          {{ isSetting ? '设置中...' : '一键设置通道' }}
+        </button>
+      </div>
       <div class="space-y-4">
         <div>
           <label class="form-label">温度 (°C)</label>
-          <div class="flex gap-2">
-            <input 
-              type="number" 
-              v-model.number="params.temp"
-              step="0.1"
-              class="form-control"
-            >
-            <button @click="setParam('temp')" class="btn btn-primary btn-sm">
-              设置
-            </button>
-          </div>
+          <input 
+            type="number" 
+            v-model.number="params.temp"
+            step="0.1"
+            class="form-control"
+          >
         </div>
         <div>
           <label class="form-label">上拉电阻 (Ω)</label>
-          <div class="flex gap-2">
-            <input 
-              type="number" 
-              v-model.number="params.res"
-              step="0.1"
-              class="form-control"
-            >
-            <button @click="setParam('res')" class="btn btn-primary btn-sm">
-              设置
-            </button>
-          </div>
+          <input 
+            type="number" 
+            v-model.number="params.res"
+            step="0.1"
+            class="form-control"
+          >
         </div>
         <div>
-          <label class="form-label">NTC 电阻 (Ω) <span class="text-xs text-gray-500">(自动从NTC表获取或手动输入)</span></label>
+          <label class="form-label">NTC 电阻 (Ω) <span class="text-xs text-gray-500">(自动从NTC表获取，不可修改)</span></label>
           <div class="flex gap-2">
             <input 
               type="number" 
               v-model.number="ntcResistance"
               step="0.1"
               class="form-control"
-              placeholder="从NTC表获取或手动输入"
-              :readonly="autoNtcResistance !== null"
+              placeholder="从NTC表自动获取"
+              readonly
+              disabled
             >
             <button 
               v-if="autoNtcResistance === null" 
@@ -72,35 +72,28 @@
           <div v-if="autoNtcResistance !== null" class="text-xs text-gray-500 mt-1">
             已从NTC表自动获取: {{ autoNtcResistance.toLocaleString() }} Ω
           </div>
+          <div v-else class="text-xs text-gray-400 mt-1">
+            请设置温度和NTC表索引后自动获取
+          </div>
         </div>
         <div>
           <label class="form-label">参考电压 (mV)</label>
-          <div class="flex gap-2">
-            <input 
-              type="number" 
-              v-model.number="params.refVolt"
-              step="0.1"
-              class="form-control"
-            >
-            <button @click="setParam('ref_volt')" class="btn btn-primary btn-sm">
-              设置
-            </button>
-          </div>
+          <input 
+            type="number" 
+            v-model.number="params.refVolt"
+            step="0.1"
+            class="form-control"
+          >
         </div>
         <div>
           <label class="form-label">NTC 表索引</label>
-          <div class="flex gap-2">
-            <input 
-              type="number" 
-              v-model.number="params.ntcIdx"
-              min="0" 
-              max="9"
-              class="form-control"
-            >
-            <button @click="setParam('ntc_idx')" class="btn btn-primary btn-sm">
-              设置
-            </button>
-          </div>
+          <input 
+            type="number" 
+            v-model.number="params.ntcIdx"
+            min="0" 
+            max="9"
+            class="form-control"
+          >
         </div>
         <div class="pt-2 border-t border-gray-200">
           <label class="form-label text-gray-600">计算电压</label>
@@ -119,7 +112,7 @@
 </template>
 
 <script setup>
-import { ref, computed, watch } from 'vue';
+import { ref, computed, watch, onMounted, nextTick } from 'vue';
 import { useAppStore } from '../stores/appStore';
 import { useProtocol } from '../composables/useProtocol';
 import { useElectron } from '../composables/useElectron';
@@ -159,12 +152,14 @@ const params = ref({
   ntcIdx: null
 });
 
-// NTC电阻值（用于计算电压，可以从NTC表获取或手动输入）
+// NTC电阻值（只能从NTC表自动获取，不允许手动修改）
 const ntcResistance = ref(null);
 // 自动从NTC表获取的电阻值（用于显示提示信息）
 const autoNtcResistance = ref(null);
-// 标记用户是否手动输入了NTC电阻值
-const isManualNtcResistance = ref(false);
+const isSetting = ref(false);
+const isConnected = computed(() => store.isConnected);
+// 标记是否已经从 store 初始化过（防止重复初始化覆盖用户输入）
+const isInitialized = ref(false);
 
 /**
  * 从NTC表中根据温度查找电阻值
@@ -222,9 +217,7 @@ const lookupResistanceFromCache = () => {
   
   if (temp === null || temp === undefined || ntcIdx === null || ntcIdx === undefined) {
     autoNtcResistance.value = null;
-    if (!isManualNtcResistance.value) {
-      ntcResistance.value = null;
-    }
+    ntcResistance.value = null;
     return;
   }
   
@@ -238,21 +231,14 @@ const lookupResistanceFromCache = () => {
     const resistance = getResistanceFromNtcTable(ntcTableData, tempIn01C);
     if (resistance !== null) {
       autoNtcResistance.value = resistance;
-      // 只有在用户没有手动输入时才自动更新
-      if (!isManualNtcResistance.value) {
-        ntcResistance.value = resistance;
-      }
+      ntcResistance.value = resistance; // 自动更新NTC电阻值
     } else {
       autoNtcResistance.value = null;
-      if (!isManualNtcResistance.value) {
-        ntcResistance.value = null;
-      }
+      ntcResistance.value = null;
     }
   } else {
     autoNtcResistance.value = null;
-    if (!isManualNtcResistance.value) {
-      ntcResistance.value = null;
-    }
+    ntcResistance.value = null;
   }
 };
 
@@ -274,15 +260,8 @@ watch(() => {
   }
 }, { deep: true });
 
-// 监听手动输入的NTC电阻值变化
-watch(ntcResistance, (newVal) => {
-  // 如果用户手动输入了值，标记为手动输入
-  if (newVal !== null && newVal !== undefined && newVal !== autoNtcResistance.value) {
-    isManualNtcResistance.value = true;
-  } else if (newVal === null || newVal === undefined) {
-    isManualNtcResistance.value = false;
-  }
-});
+// NTC电阻不允许手动修改，只能从NTC表自动获取
+// 移除手动输入相关的监听逻辑
 
 // 手动加载NTC表
 const loadNtcTable = async () => {
@@ -325,23 +304,37 @@ const loadNtcTable = async () => {
   }
 };
 
-// 当 store 中的数据更新时，同步到输入框
-watch(() => store.channelData[props.channel], (newData) => {
-  if (newData) {
-    if (newData.temp !== null && newData.temp !== undefined) {
-      params.value.temp = newData.temp;
-    }
-    if (newData.res !== null && newData.res !== undefined) {
-      params.value.res = newData.res;
-    }
-    if (newData.refVolt !== null && newData.refVolt !== undefined) {
-      params.value.refVolt = newData.refVolt;
-    }
-    if (newData.ntcIdx !== null && newData.ntcIdx !== undefined) {
-      params.value.ntcIdx = newData.ntcIdx;
-    }
+// 在组件挂载时从 store 初始化数据（只执行一次，避免覆盖用户输入）
+onMounted(() => {
+  if (isInitialized.value) {
+    return; // 已经初始化过，不再执行
   }
-}, { deep: true, immediate: true });
+  const channelData = store.channelData[props.channel];
+  if (channelData) {
+    // 只在输入框为空时才从 store 加载数据，避免覆盖用户输入
+    if (params.value.temp === null || params.value.temp === undefined) {
+      if (channelData.temp !== null && channelData.temp !== undefined) {
+        params.value.temp = channelData.temp;
+      }
+    }
+    if (params.value.res === null || params.value.res === undefined) {
+      if (channelData.res !== null && channelData.res !== undefined) {
+        params.value.res = channelData.res;
+      }
+    }
+    if (params.value.refVolt === null || params.value.refVolt === undefined) {
+      if (channelData.refVolt !== null && channelData.refVolt !== undefined) {
+        params.value.refVolt = channelData.refVolt;
+      }
+    }
+    if (params.value.ntcIdx === null || params.value.ntcIdx === undefined) {
+      if (channelData.ntcIdx !== null && channelData.ntcIdx !== undefined) {
+        params.value.ntcIdx = channelData.ntcIdx;
+      }
+    }
+    isInitialized.value = true;
+  }
+});
 
 // 计算电压: Vout = Vref * R_ntc / (R_up + R_ntc)
 // 其中 R_up 是上拉电阻（params.res），R_ntc 是NTC电阻（使用ntcResistance，可能来自手动输入或自动获取）
@@ -393,36 +386,98 @@ const applyConfig = () => {
   }
 };
 
-const setParam = async (type) => {
-  if (!protocol.isAvailable || !electron.isElectron) return;
-  
-  let value;
-  switch (type) {
-    case 'temp':
-      value = params.value.temp;
-      break;
-    case 'res':
-      value = params.value.res;
-      break;
-    case 'ref_volt':
-      value = params.value.refVolt;
-      break;
-    case 'ntc_idx':
-      value = params.value.ntcIdx;
-      break;
-    default:
-      return;
-  }
-  
-  if (value === null || value === undefined) {
-    console.warn(`通道 ${props.channel} 参数 ${type} 值为空`);
+// 一键设置整个通道的所有参数
+const setAllParams = async () => {
+  // 防止重复点击
+  if (isSetting.value) {
+    console.warn('设置操作正在进行中，请稍候...');
     return;
   }
   
+  if (!protocol.isAvailable || !electron.isElectron) {
+    console.warn('设备未连接或协议不可用');
+    return;
+  }
+  
+  // 验证所有必需的参数是否已填写
+  const requiredParams = {
+    temp: params.value.temp,
+    res: params.value.res,
+    refVolt: params.value.refVolt,
+    ntcIdx: params.value.ntcIdx
+  };
+  
+  // 检查是否有空值
+  const missingParams = [];
+  if (requiredParams.temp === null || requiredParams.temp === undefined) {
+    missingParams.push('温度');
+  }
+  if (requiredParams.res === null || requiredParams.res === undefined) {
+    missingParams.push('上拉电阻');
+  }
+  if (requiredParams.refVolt === null || requiredParams.refVolt === undefined) {
+    missingParams.push('参考电压');
+  }
+  if (requiredParams.ntcIdx === null || requiredParams.ntcIdx === undefined) {
+    missingParams.push('NTC表索引');
+  }
+  
+  if (missingParams.length > 0) {
+    console.warn(`请先填写以下参数：${missingParams.join('、')}`);
+    return;
+  }
+  
+  isSetting.value = true;
+  
+  // 添加超时保护，确保状态总是被重置（30秒超时）
+  const timeoutId = setTimeout(() => {
+    if (isSetting.value) {
+      console.warn(`通道 ${props.channel + 1} 设置操作超时，强制重置状态`);
+      isSetting.value = false;
+    }
+  }, 30000);
+  
+  let success = false;
+  let errorMessage = null;
+  
   try {
-    await protocol.setParam(props.channel, type, value, electron);
+    // 依次设置所有参数
+    // 1. 设置温度
+    await protocol.setParam(props.channel, 'temp', requiredParams.temp, electron);
+    await new Promise(resolve => setTimeout(resolve, 50));
+    
+    // 2. 设置上拉电阻
+    await protocol.setParam(props.channel, 'res', requiredParams.res, electron);
+    await new Promise(resolve => setTimeout(resolve, 50));
+    
+    // 3. 设置参考电压
+    await protocol.setParam(props.channel, 'ref_volt', requiredParams.refVolt, electron);
+    await new Promise(resolve => setTimeout(resolve, 50));
+    
+    // 4. 设置NTC表索引
+    await protocol.setParam(props.channel, 'ntc_idx', requiredParams.ntcIdx, electron);
+    await new Promise(resolve => setTimeout(resolve, 50));
+    
+    // 5. 更新所有通道的DAC输出（因为设备端总是更新所有4个通道）
+    if (protocol.updateDacFromParam) {
+      await protocol.updateDacFromParam(electron);
+    }
+    
+    success = true;
+    console.log(`通道 ${props.channel + 1} 所有参数设置成功`);
   } catch (error) {
-    console.error(`设置通道 ${props.channel} 参数 ${type} 失败:`, error);
+    errorMessage = error.message;
+    console.error(`设置通道 ${props.channel + 1} 参数失败:`, error);
+    // 错误信息已记录到控制台，不显示 alert 避免阻塞界面
+  } finally {
+    // 清除超时定时器
+    clearTimeout(timeoutId);
+    // 先重置状态，确保界面可以立即响应
+    isSetting.value = false;
+    console.log(`通道 ${props.channel + 1} 设置操作完成，状态已重置`);
+    
+    // 等待 Vue 更新完成，确保状态已经更新到界面
+    await nextTick();
   }
 };
 

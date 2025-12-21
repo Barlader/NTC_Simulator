@@ -8,6 +8,9 @@
         <button @click="saveParams" class="btn btn-danger btn-sm mr-2">
           保存参数
         </button>
+        <button @click="updateDacFromParam" class="btn btn-warning btn-sm mr-2">
+          更新所有通道DAC
+        </button>
         <button @click="refreshAll" class="btn btn-primary btn-sm mr-2">
           手动刷新所有参数
         </button>
@@ -502,8 +505,7 @@ const setSnCode = async () => {
   parseSnCode();
   
   if (snCode.value === 0 || isNaN(snCode.value)) {
-    console.error('SNCode值无效');
-    alert('SNCode值无效，请输入有效的十六进制或十进制数值');
+    console.error('SNCode值无效，请输入有效的十六进制或十进制数值');
     return;
   }
   
@@ -517,46 +519,76 @@ const setSnCode = async () => {
     if (protocol.setSystemParam) {
       await protocol.setSystemParam(PROTOCOL.PARAM_TYPE_SN_CODE, snCode.value, electron);
       console.log(`SNCode设置成功: ${snCodeDisplay.value}`);
-      alert(`SNCode设置成功: ${snCodeDisplay.value}`);
+      // 成功时不显示 alert，避免阻塞界面
     } else {
       console.error('setSystemParam方法不可用');
     }
   } catch (error) {
     console.error(`设置SNCode失败: ${error.message}`);
-    alert(`设置SNCode失败: ${error.message}`);
+    // 错误信息已记录到控制台，不显示 alert 避免阻塞界面
   }
 };
 
 const saveParams = async () => {
   if (!isConnected.value) {
-    alert('请先连接设备');
+    console.warn('请先连接设备');
     return;
   }
   
   if (!protocol.isAvailable) {
-    alert('协议模块未加载，请检查应用配置');
-    console.error('协议模块不可用');
+    console.error('协议模块未加载，请检查应用配置');
     return;
   }
   
   if (!electron.isElectron) {
-    alert('当前环境不支持串口通信');
+    console.warn('当前环境不支持串口通信');
     return;
   }
   
   if (!protocol.saveParams) {
-    alert('保存参数功能不可用，请检查协议版本');
-    console.error('saveParams方法不存在');
+    console.error('保存参数功能不可用，请检查协议版本');
     return;
   }
   
   try {
     await protocol.saveParams(electron);
     console.log('参数保存成功');
-    alert('参数已成功保存到Flash存储');
+    // 成功时不显示 alert，避免阻塞界面
   } catch (error) {
     console.error(`保存参数失败: ${error.message}`);
-    alert(`保存参数失败: ${error.message}`);
+    // 错误信息已记录到控制台，不显示 alert 避免阻塞界面
+  }
+};
+
+const updateDacFromParam = async () => {
+  if (!isConnected.value) {
+    console.warn('请先连接设备');
+    return;
+  }
+  
+  if (!protocol.isAvailable) {
+    console.error('协议模块未加载，请检查应用配置');
+    return;
+  }
+  
+  if (!electron.isElectron) {
+    console.warn('当前环境不支持串口通信');
+    return;
+  }
+  
+  if (!protocol.updateDacFromParam) {
+    console.error('更新DAC功能不可用，请检查协议版本');
+    return;
+  }
+  
+  try {
+    // 更新所有4个通道
+    await protocol.updateDacFromParam(electron);
+    console.log('DAC更新成功');
+    // 成功时不显示 alert，避免阻塞界面
+  } catch (error) {
+    console.error(`更新DAC失败: ${error.message}`);
+    // 错误信息已记录到控制台，不显示 alert 避免阻塞界面
   }
 };
 

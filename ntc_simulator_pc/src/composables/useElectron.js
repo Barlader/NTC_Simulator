@@ -23,6 +23,7 @@ export function useElectron() {
       sendData: async () => { throw new Error('Not in Electron environment'); },
       saveCSV: async () => { throw new Error('Not in Electron environment'); },
       onSerialData: () => () => {},
+      onSerialAscii: () => () => {},
       onSerialError: () => () => {},
       onSerialClosed: () => () => {},
     };
@@ -81,6 +82,10 @@ export function useElectron() {
     onSerialData: (callback) => {
       ipcRenderer.on('serial-data', (event, frame) => callback(frame));
       return () => ipcRenderer.removeAllListeners('serial-data');
+    },
+    onSerialAscii: (callback) => {
+      ipcRenderer.on('serial-ascii', (event, asciiString) => callback(asciiString));
+      return () => ipcRenderer.removeAllListeners('serial-ascii');
     },
     onSerialError: (callback) => {
       ipcRenderer.on('serial-error', (event, error) => callback(error));

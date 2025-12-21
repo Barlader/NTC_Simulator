@@ -244,6 +244,13 @@ onMounted(() => {
       logInfo(`收到数据: CMD=0x${frame.cmd.toString(16).padStart(2, '0')}`);
     });
     
+    // 处理ASCII字符（下位机打印信息）
+    electron.onSerialAscii((asciiString) => {
+      // 显示ASCII字符，使用特殊的格式以区分协议日志
+      const timestamp = new Date().toLocaleTimeString();
+      appendLog(`[${timestamp}] [DEVICE] ${asciiString}`);
+    });
+    
     electron.onSerialError((error) => {
       logError(`串口错误: ${error}`);
     });

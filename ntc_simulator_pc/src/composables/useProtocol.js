@@ -48,6 +48,7 @@ export function useProtocol(store = null, logger = null) {
       refreshAllParams: async () => {},
       handleSerialData: () => {},
       saveParams: async () => {},
+      updateDacFromParam: async () => {},
     };
   }
 
@@ -512,6 +513,34 @@ export function useProtocol(store = null, logger = null) {
     return true;
   }
 
+  // 根据参数更新所有通道的DAC输出（总是更新所有4个通道）
+  async function updateDacFromParam(electron) {
+    if (!electron || !electron.isElectron) {
+      throw new Error('设备未连接');
+    }
+
+    // UPDATE_DAC_FROM_PARAM命令不需要数据，总是更新所有4个通道
+    const data = Buffer.alloc(0);
+
+    const response = await sendCommandWithRetry(PROTOCOL.CMD_UPDATE_DAC_FROM_PARAM, data, 1000, 3, electron);
+    
+    // 解析响应
+    const parsed = ProtocolHelper.parseUpdateDacFromParamResponse(response.data);
+    if (!parsed) {
+      throw new Error('更新DAC响应格式错误');
+    }
+    
+    if (parsed.status !== PROTOCOL.STATUS_SUCCESS) {
+      const statusMessages = {
+        [PROTOCOL.STATUS_WRITE_FAIL]: '写入失败',
+        [PROTOCOL.STATUS_PARAM_ERROR]: '参数错误'
+      };
+      throw new Error(statusMessages[parsed.status] || `更新DAC失败: 状态码 0x${parsed.status.toString(16).padStart(2, '0')}`);
+    }
+    
+    return true;
+  }
+
   // 设置DAC原始电压（所有4个通道）
   async function setDacRawVoltage(va, vb, vc, vd, electron) {
     if (!electron || !electron.isElectron) {
@@ -928,6 +957,7 @@ export function useProtocol(store = null, logger = null) {
     transferFile,
     readNtcTable,
     saveParams,
+    updateDacFromParam,
     get PROTOCOL() { return getProtocol(); }, // 暴露PROTOCOL常量以便组件使用
     get ProtocolHelper() { return getProtocolHelper(); }, // 暴露ProtocolHelper以便组件使用
   };

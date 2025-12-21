@@ -360,23 +360,7 @@ static int handle_set_param(const uint8_t *data, uint8_t len, uint8_t *resp_data
 		return -1;
 	}
 	/* Parameters can be saved manually using SAVE_PARAM command (0x0A) */
-	/* Publish update message to ZBus if parameter affects DAC output */
-	if (param_type <= PARAM_TYPE_CH7_REF_VOLT) {
-		/* Temperature, resistance, or reference voltage changed */
-		struct mcp4728_update_msg update_msg = {
-			.type = MCP4728_UPDATE_FROM_PARAM,
-			.data.channel_mask = 0
-		};
-		/* Determine which channel was affected */
-		if (param_type <= PARAM_TYPE_CH7_TEMP) {
-			update_msg.data.channel_mask = 1U << (param_type - PARAM_TYPE_CH0_TEMP);
-		} else if (param_type <= PARAM_TYPE_CH7_RES) {
-			update_msg.data.channel_mask = 1U << (param_type - PARAM_TYPE_CH0_RES);
-		} else if (param_type <= PARAM_TYPE_CH7_REF_VOLT) {
-			update_msg.data.channel_mask = 1U << (param_type - PARAM_TYPE_CH0_REF_VOLT);
-		}
-		zbus_chan_pub(&mcp4728_update_chan, &update_msg, K_MSEC(100));
-	}
+	/* DAC output can be updated manually using UPDATE_DAC_FROM_PARAM command (0x0B) */
 	
 	resp_data[0] = UART_STATUS_SUCCESS;
 	resp_data[1] = param_type;
@@ -862,6 +846,45 @@ static int handle_get_ntc_table_end(const uint8_t *data, uint8_t len, uint8_t *r
 }
 
 /**
+ * @brief Handle UPDATE_DAC_FROM_PARAM command (0x0B)
+ *
+ * This command updates all 4 DAC channels based on current parameter values.
+ * It reads temperature, resistance, reference voltage, and NTC table index
+ * for each channel and calculates the appropriate DAC output.
+ *
+ * Data format: (empty) = 0 bytes
+ *   - Always updates all 4 channels (0x0F)
+ *
+ * Response format: status(1) = 1 byte
+ */
+static int handle_update_dac_from_param(const uint8_t *data, uint8_t len, uint8_t *resp_data, uint8_t *resp_len)
+{
+	ARG_UNUSED(data);
+	if (len != 0) {
+		resp_data[0] = UART_STATUS_PARAM_ERROR;
+		*resp_len = 1;
+		return -1;
+	}
+	/* Always update all 4 channels */
+	uint8_t channel_mask = 0x0F;
+	/* Publish update message to ZBus */
+	struct mcp4728_update_msg update_msg = {
+		.type = MCP4728_UPDATE_FROM_PARAM,
+		.data.channel_mask = channel_mask
+	};
+	int ret = zbus_chan_pub(&mcp4728_update_chan, &update_msg, K_MSEC(100));
+	if (ret != 0) {
+		printk("UART: Failed to publish DAC update message, ret=%d\r\n", ret);
+		resp_data[0] = UART_STATUS_WRITE_FAIL;
+		*resp_len = 1;
+		return -1;
+	}
+	resp_data[0] = UART_STATUS_SUCCESS;
+	*resp_len = 1;
+	return 0;
+}
+
+/**
  * @brief Command handler table
  */
 static const struct {
@@ -878,6 +901,7 @@ static const struct {
 	{ UART_CMD_GET_NTC_TABLE_DATA, handle_get_ntc_table_data },
 	{ UART_CMD_GET_NTC_TABLE_END, handle_get_ntc_table_end },
 	{ UART_CMD_SAVE_PARAM, handle_save_param },
+	{ UART_CMD_UPDATE_DAC_FROM_PARAM, handle_update_dac_from_param },
 };
 
 /**

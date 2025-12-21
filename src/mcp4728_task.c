@@ -75,92 +75,6 @@ static uint32_t get_ntc_resistance(uint8_t channel, int32_t temp)
 }
 
 /**
- * @brief Calculate DAC value from channel parameters
- *
- * This function calculates the DAC output value based on:
- * - Reference voltage (channel reference voltage)
- * - Upper resistor (pull-up resistor)
- * - NTC resistance (from NTC table based on temperature)
- * - System reference voltage (DAC reference)
- *
- * Formula: Vout = Vref * R_ntc / (R_up + R_ntc)
- *          DAC_value = (Vout / 5V) * 4096
- * Note: Maximum DAC value is 4095 (0x0FFF) for 12-bit DAC
- *       5V is the system power supply voltage, not the MCP4728 internal reference (2.048V)
- *
- * @param channel Channel number (0-3)
- * @return 12-bit DAC value (0-0x0FFF)
- */
-static uint16_t calculate_dac_value(uint8_t channel)
-{
-	/* Get channel parameters */
-	enum parameter_type temp_type = (enum parameter_type)(PARAM_TYPE_CH0_TEMP + channel);
-	enum parameter_type ref_volt_type = (enum parameter_type)(PARAM_TYPE_CH0_REF_VOLT + channel);
-	enum parameter_type res_type = (enum parameter_type)(PARAM_TYPE_CH0_RES + channel);
-	enum parameter_type ntc_idx_type = (enum parameter_type)(PARAM_TYPE_CH0_NTC_IDX + channel);
-	int32_t temp = parameter_get_value(temp_type);
-	int32_t ref_volt = parameter_get_value(ref_volt_type);
-	int32_t r_up = parameter_get_value(res_type);
-	int32_t ntc_idx = parameter_get_value(ntc_idx_type);
-	/* Get system reference voltage for DAC */
-	int32_t sys_ref_volt = parameter_get_value(PARAM_TYPE_SYS_REF_VOLT);
-	/* Debug: Print raw parameter values */
-	printk("MCP4728: Channel %d raw params: temp=%d, ref_volt=%d, r_up=%d, ntc_idx=%d, sys_ref_volt=%d\r\n",
-	       channel, temp, ref_volt, r_up, ntc_idx, sys_ref_volt);
-	/* Validate parameters */
-	if (ref_volt <= 0 || r_up <= 0 || sys_ref_volt <= 0) {
-		printk("MCP4728: Channel %d invalid params: ref_volt=%d, r_up=%d, sys_ref_volt=%d\r\n",
-		       channel, ref_volt, r_up, sys_ref_volt);
-		return 0;
-	}
-	if (ntc_idx < 0 || ntc_idx > 9) {
-		printk("MCP4728: Channel %d invalid ntc_idx: %d\r\n", channel, ntc_idx);
-		return 0;
-	}
-	/* Get NTC resistance from table */
-	uint32_t r_ntc = get_ntc_resistance(channel, temp);
-	if (r_ntc == 0) {
-		printk("MCP4728: Channel %d NTC resistance lookup failed (temp=%d, 0.1°C unit)\r\n",
-		       channel, temp);
-		return 0;
-	}
-	/* Format temperature display: temp is in 0.1°C units */
-	int16_t temp_c_display = (int16_t)(temp / 10);
-	int16_t temp_decimal_display = (temp < 0) ? ((10 - (temp % 10)) % 10) : (temp % 10);
-	printk("MCP4728: Channel %d params: temp=%d (0.1°C unit, %d.%d°C), ref_volt=%d mV, r_up=%d Ω, r_ntc=%u Ω\r\n",
-	       channel, temp, temp_c_display, temp_decimal_display, ref_volt, r_up, r_ntc);
-	/* Calculate output voltage using voltage divider formula:
-	 * Vout = Vref * R_ntc / (R_up + R_ntc)
-	 * All values are in fixed point format to avoid floating point
-	 * ref_volt: mV, r_up: Ω, r_ntc: Ω
-	 * Vout = (ref_volt * r_ntc) / (r_up + r_ntc)  [mV]
-	 */
-	int64_t vout_mv = ((int64_t)ref_volt * (int64_t)r_ntc) / ((int64_t)r_up + (int64_t)r_ntc);
-	printk("MCP4728: Channel %d voltage calc: Vout = (%d * %u) / (%d + %u) = %lld mV\r\n",
-	       channel, ref_volt, r_ntc, r_up, r_ntc, vout_mv);
-	/* Convert to DAC value:
-	 * Formula: DAC_value = (Vout / 5V) * 4096
-	 * Vout is in mV, 5V = 5000 mV, so:
-	 * DAC_value = (vout_mv * 4096) / 5000
-	 * Maximum value is 4095 (0x0FFF) for 12-bit DAC
-	 * Note: 5V is the system power supply voltage, not the MCP4728 internal reference (2.048V)
-	 */
-	int64_t dac_value = (vout_mv * 4096LL) / 5000LL;
-	printk("MCP4728: Channel %d DAC calc: DAC = (%lld * 4096) / 5000 = %lld\r\n",
-	       channel, vout_mv, dac_value);
-	/* Clamp to valid range */
-	if (dac_value < 0) {
-		printk("MCP4728: Channel %d DAC value clamped from %lld to 0\r\n", channel, dac_value);
-		dac_value = 0;
-	} else if (dac_value > 4095) {
-		printk("MCP4728: Channel %d DAC value clamped from %lld to 4095 (Vout=%lld mV exceeds Vref=%d mV)\r\n",
-		       channel, dac_value, vout_mv, sys_ref_volt);
-		dac_value = 4095;
-	}
-	return (uint16_t)dac_value;
-}
-
-/**
  * @brief Select DAC reference voltage type based on output voltage for highest precision
  *
  * This function selects the reference voltage type that provides the highest precision
@@ -256,15 +170,36 @@ static void update_dac_from_params(uint8_t channel_mask)
 			int32_t r_up = parameter_get_value((enum parameter_type)(PARAM_TYPE_CH0_RES + ch));
 			int32_t ntc_idx = parameter_get_value((enum parameter_type)(PARAM_TYPE_CH0_NTC_IDX + ch));
 
+			/* Print all parameters for debugging */
+			printk("MCP4728: Channel %d params: temp=%d (0.1°C), ref_volt=%d mV, r_up=%d Ω, ntc_idx=%d\r\n",
+			       ch, temp, ref_volt, r_up, ntc_idx);
+
 			/* Validate parameters */
 			if (ref_volt <= 0 || r_up <= 0) {
 				printk("MCP4728: Channel %d invalid params: ref_volt=%d, r_up=%d\r\n",
 				       ch, ref_volt, r_up);
+				printk("MCP4728: Channel %d: Please set ref_volt and r_up parameters via UART\r\n", ch);
 				continue;
 			}
 			if (ntc_idx < 0 || ntc_idx > 9) {
-				printk("MCP4728: Channel %d invalid ntc_idx: %d\r\n", ch, ntc_idx);
+				printk("MCP4728: Channel %d invalid ntc_idx: %d (must be 0-9)\r\n", ch, ntc_idx);
+				printk("MCP4728: Channel %d: Please set ntc_idx parameter via UART\r\n", ch);
 				continue;
+			}
+
+			/* Check if NTC table is loaded */
+			if (!ntc_table_is_loaded(ch)) {
+				printk("MCP4728: Channel %d NTC table not loaded (ntc_idx=%d)\r\n", ch, ntc_idx);
+				printk("MCP4728: Channel %d: Attempting to load NTC table %d...\r\n", ch, ntc_idx);
+				int load_ret = ntc_table_load_for_channel(ch);
+				if (load_ret != 0) {
+					printk("MCP4728: Channel %d failed to load NTC table %d, ret=%d\r\n",
+					       ch, ntc_idx, load_ret);
+					printk("MCP4728: Channel %d: Please upload NTC table %d via UART file transfer\r\n",
+					       ch, ntc_idx);
+					continue;
+				}
+				printk("MCP4728: Channel %d NTC table %d loaded successfully\r\n", ch, ntc_idx);
 			}
 
 			/* Get NTC resistance from table */
@@ -272,6 +207,7 @@ static void update_dac_from_params(uint8_t channel_mask)
 			if (r_ntc == 0) {
 				printk("MCP4728: Channel %d NTC resistance lookup failed (temp=%d, 0.1°C unit)\r\n",
 				       ch, temp);
+				printk("MCP4728: Channel %d: Check if temp is within NTC table range\r\n", ch);
 				continue;
 			}
 

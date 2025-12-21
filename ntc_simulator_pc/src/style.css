@@ -29,6 +29,10 @@
     @apply bg-red-600 text-white hover:bg-red-700;
   }
   
+  .btn-warning {
+    @apply bg-yellow-500 text-white hover:bg-yellow-600;
+  }
+  
   .btn-info {
     @apply bg-cyan-600 text-white hover:bg-cyan-700;
   }

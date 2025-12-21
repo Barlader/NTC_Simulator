@@ -23,6 +23,7 @@ const PROTOCOL = {
     CMD_GET_NTC_TABLE_DATA: 0x08,
     CMD_GET_NTC_TABLE_END: 0x09,
     CMD_SAVE_PARAM: 0x0A,
+    CMD_UPDATE_DAC_FROM_PARAM: 0x0B,
     
     // Response commands
     RESP_SET_PARAM: 0x81,
@@ -35,6 +36,7 @@ const PROTOCOL = {
     RESP_GET_NTC_TABLE_DATA: 0x88,
     RESP_GET_NTC_TABLE_END: 0x89,
     RESP_SAVE_PARAM: 0x8A,
+    RESP_UPDATE_DAC_FROM_PARAM: 0x8B,
     
     // Parameter types - Temperature (0x00-0x07)
     PARAM_TYPE_CH0_TEMP: 0x00,
@@ -179,6 +181,9 @@ class ProtocolParser {
         };
         this.rxCount = 0;
         this.onFrameReceived = null;
+        this.onAsciiChar = null; // Callback for ASCII characters
+        this.asciiBuffer = Buffer.alloc(0); // Buffer for accumulating ASCII characters
+        this.asciiTimeout = null; // Timeout for flushing ASCII buffer
     }
     
     /**
@@ -189,7 +194,17 @@ class ProtocolParser {
         switch (this.state) {
             case FRAME_STATE.WAIT_HEADER_1:
                 if (byte === PROTOCOL.FRAME_HEADER_1) {
+                    // Flush any accumulated ASCII characters before starting frame
+                    this.flushAsciiBuffer();
                     this.state = FRAME_STATE.WAIT_HEADER_2;
+                } else {
+                    // Not a frame header, might be ASCII character
+                    // Check if byte is printable ASCII (0x20-0x7E) or common control chars (0x09, 0x0A, 0x0D)
+                    if ((byte >= 0x20 && byte <= 0x7E) || byte === 0x09 || byte === 0x0A || byte === 0x0D) {
+                        this.appendAsciiChar(byte);
+                    }
+                    // If byte is 0xAA but not followed by 0x55, it might be part of ASCII
+                    // We'll handle this in the next byte processing
                 }
                 break;
                 
@@ -197,9 +212,15 @@ class ProtocolParser {
                 if (byte === PROTOCOL.FRAME_HEADER_2) {
                     this.state = FRAME_STATE.WAIT_CMD;
                 } else {
+                    // Not a valid frame header, reset and check if this byte is ASCII or another header
                     this.reset();
                     if (byte === PROTOCOL.FRAME_HEADER_1) {
                         this.state = FRAME_STATE.WAIT_HEADER_2;
+                    } else {
+                        // Check if byte is printable ASCII (0x20-0x7E) or common control chars (0x09, 0x0A, 0x0D)
+                        if ((byte >= 0x20 && byte <= 0x7E) || byte === 0x09 || byte === 0x0A || byte === 0x0D) {
+                            this.appendAsciiChar(byte);
+                        }
                     }
                 }
                 break;
@@ -317,6 +338,44 @@ class ProtocolParser {
     }
     
     /**
+     * Append ASCII character to buffer
+     * @param {number} byte - ASCII byte
+     */
+    appendAsciiChar(byte) {
+        this.asciiBuffer = Buffer.concat([this.asciiBuffer, Buffer.from([byte])]);
+        
+        // Clear existing timeout
+        if (this.asciiTimeout) {
+            clearTimeout(this.asciiTimeout);
+        }
+        
+        // Set timeout to flush buffer after 50ms of silence
+        this.asciiTimeout = setTimeout(() => {
+            this.flushAsciiBuffer();
+        }, 50);
+        
+        // If buffer gets too large, flush immediately (max 256 bytes)
+        if (this.asciiBuffer.length >= 256) {
+            this.flushAsciiBuffer();
+        }
+    }
+    
+    /**
+     * Flush ASCII buffer and send to callback
+     */
+    flushAsciiBuffer() {
+        if (this.asciiBuffer.length > 0 && this.onAsciiChar) {
+            const asciiString = this.asciiBuffer.toString('utf8');
+            this.onAsciiChar(asciiString);
+            this.asciiBuffer = Buffer.alloc(0);
+        }
+        if (this.asciiTimeout) {
+            clearTimeout(this.asciiTimeout);
+            this.asciiTimeout = null;
+        }
+    }
+    
+    /**
      * Reset parser state
      */
     reset() {
@@ -328,6 +387,17 @@ class ProtocolParser {
             checksum: 0
         };
         this.rxCount = 0;
+    }
+    
+    /**
+     * Cleanup resources
+     */
+    destroy() {
+        this.flushAsciiBuffer();
+        if (this.asciiTimeout) {
+            clearTimeout(this.asciiTimeout);
+            this.asciiTimeout = null;
+        }
     }
 }
 
@@ -428,6 +498,21 @@ class ProtocolHelper {
      * @returns {object} Parsed response {status}
      */
     static parseSaveParamResponse(data) {
+        const buffer = ProtocolHelper.ensureBuffer(data);
+        if (buffer.length < 1) {
+            return null;
+        }
+        return {
+            status: buffer[0]
+        };
+    }
+
+    /**
+     * Parse UPDATE_DAC_FROM_PARAM response
+     * @param {Buffer|Array|Uint8Array} data - Response data
+     * @returns {object} Parsed response {status}
+     */
+    static parseUpdateDacFromParamResponse(data) {
         const buffer = ProtocolHelper.ensureBuffer(data);
         if (buffer.length < 1) {
             return null;

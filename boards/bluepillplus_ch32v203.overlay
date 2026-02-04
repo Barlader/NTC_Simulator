@@ -2,7 +2,7 @@
 
 / {
 	chosen {
-		zephyr,console = &usart1;
+		// zephyr,console = &usart1;
 		/* Console TX used for printk, RX used for protocol */
 	};
 
